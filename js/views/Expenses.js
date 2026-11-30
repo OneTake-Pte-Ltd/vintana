@@ -1,9 +1,9 @@
 import { query, execute } from '../db.js';
 import { getBaseScenarioId } from '../schema.js';
 import { formatCents, monthLabel, generateMonthRange, currentMonth, ordinalDay, weeklyAnchor, monthlyShare } from '../utils.js';
-import { loadBudgetLines, formulaContexts, lineAmount } from '../budget.js';
+import { loadBudgetLines, formulaContexts, lineAmount, hasOwnSchedule, hasLineSchedules, lineSchedule } from '../budget.js';
 import {
-  loadCategoryLookups, categoryOptions, subcategoryOptions, RECURRENCE_OPTIONS, recurrenceLabel, updateExpenseField,
+  loadCategoryLookups, categoryOptions, subcategoryOptions, RECURRENCE_OPTIONS, recurrenceLabel, updateExpenseField, mergeExpenses,
 } from '../expenses.js';
 import ExpenseModal from '../../components/ExpenseModal.js';
 import { loadScenarioEmployees, employeeCost, isEmployedIn, payrollCategory } from '../payroll.js';
@@ -41,8 +41,13 @@ export default {
     const formulaCtx = ref({});
     const expanded = ref(new Set());
     const toggleLines = id => { const s = new Set(expanded.value); s.has(id) ? s.delete(id) : s.add(id); expanded.value = s; };
-    // A budget line's share of the Budget column (a month's cost), this month
-    const lineMonthly = (row, l) => (row.recurrence === 'one_time' ? lineAmount(l, formulaCtx.value) : monthlyShare(lineAmount(l, formulaCtx.value), row.recurrence));
+    // A budget line's share of the Budget column (a month's cost), this month, on its own schedule or its expense's
+    const lineMonthly = (row, l) => {
+      const rec = lineSchedule(row, l).recurrence;
+      return rec === 'one_time' ? lineAmount(l, formulaCtx.value) : monthlyShare(lineAmount(l, formulaCtx.value), rec);
+    };
+    // Budget lines billed on their own schedules (a merged expense): the expense row shows "Multiple"
+    const ownSchedules = row => hasLineSchedules(budgetLines.value[row.id]);
 
     const months = computed(() => {
       if (!dateRange.value) return [];
@@ -157,7 +162,8 @@ export default {
         list = list.filter(r =>
           (r.name || '').toLowerCase().includes(q) ||
           (r.company || '').toLowerCase().includes(q) ||
-          (r.charge_label || '').toLowerCase().includes(q)
+          (r.charge_label || '').toLowerCase().includes(q) ||
+          (budgetLines.value[r.id] || []).some(l => (l.name || '').toLowerCase().includes(q) || (l.charge_label || '').toLowerCase().includes(q))
         );
       }
       if (!sortCol.value) return list;
@@ -288,7 +294,51 @@ export default {
       }
     };
 
+    // --- Merging expenses billed by one company ---
+    const selected = ref(new Set());
+    const isSelected = row => selected.value.has(row.id);
+    const toggleSelected = row => { const s = new Set(selected.value); s.has(row.id) ? s.delete(row.id) : s.add(row.id); selected.value = s; };
+    const clearSelection = () => { selected.value = new Set(); };
+    const selectedRows = computed(() => items.value.filter(r => selected.value.has(r.id)));
+    const merge = ref(null); // the merge form while open: { name, company, category_id, subcategory_id }
+    const merging = ref(false);
+    const openMerge = () => {
+      const rows = selectedRows.value;
+      if (rows.length < 2) return;
+      // Pre-filled from what the expenses share: their company, else the first one's name; the most used category
+      const companies = [...new Set(rows.map(r => (r.company || '').trim()).filter(Boolean))];
+      const count = key => rows.reduce((m, r) => m.set(r[key], (m.get(r[key]) || 0) + 1), new Map());
+      const top = key => [...count(key).entries()].filter(([k]) => k != null).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+      const category_id = top('category_id');
+      const subcategory_id = rows.filter(r => r.category_id === category_id).map(r => r.subcategory_id).find(Boolean) || null;
+      merge.value = { name: companies.length === 1 ? companies[0] : rows[0].name, company: companies.length === 1 ? companies[0] : '', category_id, subcategory_id };
+    };
+    const mergeSubOptions = computed(() => (merge.value ? subcategoryOptions(subcategories.value, merge.value.category_id) : []));
+    const onMergeCategory = () => {
+      if (!mergeSubOptions.value.some(o => o.value === merge.value.subcategory_id)) merge.value.subcategory_id = null;
+    };
+    const mixedCategories = computed(() => new Set(selectedRows.value.map(r => `${r.category_id}:${r.subcategory_id || ''}`)).size > 1);
+    const confirmMerge = async () => {
+      if (!merge.value?.name.trim()) { toast('Give the merged expense a name', 'error'); return; }
+      merging.value = true;
+      try {
+        const n = selected.value.size;
+        const id = await mergeExpenses([...selected.value], merge.value);
+        merge.value = null;
+        clearSelection();
+        toast(`${n} expenses merged`, 'success');
+        await load();
+        expanded.value = new Set([...expanded.value, id]);
+      } catch (e) {
+        toast('Merge failed: ' + e.message, 'error');
+      } finally {
+        merging.value = false;
+      }
+    };
+
     return {
+      selected, isSelected, toggleSelected, clearSelection, selectedRows, merge, merging, openMerge, mergeSubOptions, onMergeCategory,
+      mixedCategories, confirmMerge, ownSchedules, hasOwnSchedule, lineSchedule,
       items, categories, subcategories, loading, search, categoryFilter, filtered, budgetLines, expanded, toggleLines, lineMonthly,
       modalOpen, modalItemId, months, deleteTarget, load,
       includePayroll, currentPayroll, monthlyTotal, categoryDonut, categoryBreakdown, filteredTotal, expensesTrend,
@@ -365,6 +415,15 @@ export default {
           </button>
         </div>
 
+        <!-- Selection: merge expenses billed by one company -->
+        <div v-if="selected.size" class="flex flex-wrap items-center gap-3 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm">
+          <span class="text-indigo-900">{{ selected.size }} selected</span>
+          <button @click="openMerge" :disabled="selected.size < 2" class="px-3 py-1.5 bg-indigo-600 text-white text-xs font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-40"
+            :title="selected.size < 2 ? 'Select at least two expenses billed by the same company' : ''">Merge into one expense</button>
+          <button @click="clearSelection" class="text-xs text-indigo-700 hover:text-indigo-900">Clear</button>
+          <span v-if="selected.size < 2" class="text-xs text-indigo-700/80">Select the other expenses billed by the same company.</span>
+        </div>
+
         <!-- Table -->
         <div class="bg-white rounded-xl border border-gray-200 overflow-x-auto">
           <table class="w-full text-sm">
@@ -384,8 +443,10 @@ export default {
             <tbody class="divide-y divide-gray-100">
               <template v-for="row in filtered" :key="row.id">
               <tr class="hover:bg-gray-50">
-                <td class="sticky-col px-4 py-3 min-w-[10rem] md:min-w-[15rem]">
+                <td class="sticky-col px-4 py-3 min-w-[10rem] md:min-w-[15rem]" :class="isSelected(row) ? 'bg-indigo-50/60' : ''">
                   <div class="flex items-center gap-2 flex-wrap">
+                    <input type="checkbox" :checked="isSelected(row)" @change="toggleSelected(row)" :aria-label="'Select ' + row.name + ' to merge'"
+                      class="h-3.5 w-3.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"/>
                     <button v-if="budgetLines[row.id]" @click="toggleLines(row.id)" :aria-expanded="expanded.has(row.id)"
                       :aria-label="(expanded.has(row.id) ? 'Hide' : 'Show') + ' budget lines of ' + row.name" class="-ml-1 p-0.5 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100">
                       <svg class="w-3.5 h-3.5 transition-transform" :class="expanded.has(row.id) ? 'rotate-90' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
@@ -412,9 +473,12 @@ export default {
                     {{ formatCents(row.cur_amount) }}
                   </span>
                 </td>
-                <td class="px-4 py-3 text-gray-600">{{ row.recurrence === 'weekly' ? weeklyDay(row) : row.recurrence === 'threshold' ? (row.billing_threshold ? 'Each ' + formatCents(row.billing_threshold) : '') : ordinalDay(row.renewal_day) }}</td>
+                <td v-if="ownSchedules(row)" class="px-4 py-3 text-gray-400 text-xs">Per line</td>
+                <td v-else class="px-4 py-3 text-gray-600">{{ row.recurrence === 'weekly' ? weeklyDay(row) : row.recurrence === 'threshold' ? (row.billing_threshold ? 'Each ' + formatCents(row.billing_threshold) : '') : ordinalDay(row.renewal_day) }}</td>
                 <td class="px-4 py-3 text-gray-600 whitespace-nowrap">
-                  <inline-edit :value="row.recurrence" :options="RECURRENCE_OPTIONS" :display="recurrenceLabel(row.recurrence)" @save="v => saveField(row, 'recurrence', v)"/>
+                  <button v-if="ownSchedules(row)" @click="toggleLines(row.id)" class="text-gray-600 hover:text-gray-900"
+                    title="Each budget line is billed on its own schedule: show the lines">Multiple</button>
+                  <inline-edit v-else :value="row.recurrence" :options="RECURRENCE_OPTIONS" :display="recurrenceLabel(row.recurrence)" @save="v => saveField(row, 'recurrence', v)"/>
                 </td>
                 <td class="px-4 py-3 text-gray-500 text-xs">
                   {{ row.start_month ? monthLabel(row.start_month) : '' }}
@@ -432,7 +496,15 @@ export default {
                 <td class="sticky-col pl-10 pr-4 py-2 text-gray-700" style="background-color:#fafafa">{{ l.name }}</td>
                 <td colspan="2" class="px-4 py-2 text-gray-400 font-mono truncate max-w-[16rem]" :title="l.formula || ''">{{ l.formula || 'Fixed amount' }}</td>
                 <td class="px-4 py-2 text-right text-gray-700 tabular-nums">{{ formatCents(lineMonthly(row, l)) }}</td>
-                <td colspan="4"></td>
+                <template v-if="hasOwnSchedule(l)">
+                  <td class="px-4 py-2 text-gray-500">{{ l.recurrence === 'weekly' ? weeklyDay(l) : l.recurrence === 'threshold' ? (l.billing_threshold ? 'Each ' + formatCents(l.billing_threshold) : '') : ordinalDay(l.renewal_day) }}</td>
+                  <td class="px-4 py-2 text-gray-500 whitespace-nowrap">{{ recurrenceLabel(l.recurrence) }}</td>
+                  <td class="px-4 py-2 text-gray-400">
+                    {{ l.start_month ? monthLabel(l.start_month) : '' }}<template v-if="l.start_month"> – </template>{{ l.recurrence === 'one_time' ? '' : (l.end_month ? monthLabel(l.end_month) : 'Ongoing') }}
+                  </td>
+                  <td></td>
+                </template>
+                <td v-else colspan="4"></td>
               </tr>
               </template>
               </template>
@@ -455,6 +527,66 @@ export default {
 
       <expense-modal v-if="modalOpen" :item-id="modalItemId" :categories="categories" :subcategories="subcategories"
         @close="modalOpen = false" @saved="load" @lookups-changed="load"/>
+
+      <!-- Merge dialog -->
+      <div v-if="merge" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 md:p-4" @click.self="merge = null" @keydown.esc="merge = null">
+        <div class="bg-white rounded-xl w-full max-w-lg max-h-[95vh] overflow-y-auto p-4 md:p-6" role="dialog" aria-modal="true" aria-labelledby="merge-title">
+          <h3 id="merge-title" class="text-lg font-semibold text-gray-900 mb-1">Merge {{ selectedRows.length }} expenses</h3>
+          <p class="text-sm text-gray-500 mb-4">For a supplier that bills several things: bank statement lines from it are then matched to one expense.</p>
+          <ul class="mb-4 divide-y divide-gray-100 rounded-lg border border-gray-200 text-sm">
+            <li v-for="r in selectedRows" :key="r.id" class="flex items-center justify-between gap-3 px-3 py-2">
+              <div class="min-w-0">
+                <div class="font-medium text-gray-900 truncate">{{ r.name }}</div>
+                <div class="text-xs text-gray-400 truncate">{{ r.category_name }}{{ subName(r) ? ' / ' + subName(r) : '' }}</div>
+              </div>
+              <div class="text-right text-xs text-gray-500 whitespace-nowrap">
+                <div class="text-gray-900 tabular-nums">{{ formatCents(r.cur_amount) }}</div>
+                <div>{{ ownSchedules(r) ? 'Multiple' : recurrenceLabel(r.recurrence) }}</div>
+              </div>
+            </li>
+          </ul>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label for="merge-name" class="block text-xs font-medium text-gray-500 mb-1">Name of the merged expense *</label>
+              <input id="merge-name" v-model="merge.name" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
+            </div>
+            <div>
+              <label for="merge-company" class="block text-xs font-medium text-gray-500 mb-1">Company</label>
+              <input id="merge-company" v-model="merge.company" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
+            </div>
+            <div>
+              <label for="merge-category" class="block text-xs font-medium text-gray-500 mb-1">Category *</label>
+              <select id="merge-category" v-model.number="merge.category_id" @change="onMergeCategory" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white">
+                <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</option>
+              </select>
+            </div>
+            <div>
+              <label for="merge-sub" class="block text-xs font-medium text-gray-500 mb-1">Sub-category</label>
+              <select id="merge-sub" :value="merge.subcategory_id === null ? '' : String(merge.subcategory_id)"
+                @change="e => merge.subcategory_id = e.target.value === '' ? null : Number(e.target.value)"
+                :disabled="!hasSubcategories" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white">
+                <option v-for="o in mergeSubOptions" :key="String(o.value)" :value="o.value === null ? '' : String(o.value)">{{ o.label }}</option>
+              </select>
+            </div>
+          </div>
+          <p v-if="mixedCategories" class="mt-3 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
+            These expenses are in different categories. All their spend, past and future, will be reported under the category chosen here.
+          </p>
+          <ul class="mt-3 space-y-1 text-xs text-gray-500 list-disc pl-4">
+            <li>Each expense becomes a budget line of the new one and keeps its amount, recurrence, renewal day and period.</li>
+            <li>Their monthly values are added together in every scenario, and their bank transactions move to the new expense.</li>
+            <li>The forecast from this month on is the sum of the lines, the same in every scenario.</li>
+            <li>The {{ selectedRows.length }} original expenses are then deleted. This can't be undone.</li>
+          </ul>
+          <div class="flex justify-end gap-3 mt-5">
+            <button @click="merge = null" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
+            <button @click="confirmMerge" :disabled="merging || !merge.name.trim() || !merge.category_id"
+              class="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">
+              {{ merging ? 'Merging...' : 'Merge ' + selectedRows.length + ' expenses' }}
+            </button>
+          </div>
+        </div>
+      </div>
 
       <!-- Delete Confirmation -->
       <div v-if="deleteTarget" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">

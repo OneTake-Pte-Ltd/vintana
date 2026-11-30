@@ -141,6 +141,26 @@ export async function batch(statements) {
   });
 }
 
+// Runs statements all or nothing: each runs only if the one before succeeded, and the whole is rolled back on the
+// first error, which is then thrown. Uses a Hrana batch with conditions (one round trip).
+export async function transaction(statements) {
+  return schedule(false, async () => {
+    const stmt = s => (typeof s === 'string' ? { sql: s, args: [] } : { sql: s.sql, args: (s.args || []).map(serializeArg) });
+    const steps = [{ stmt: { sql: 'BEGIN', args: [] } }];
+    statements.forEach(s => steps.push({ stmt: stmt(s), condition: { type: 'ok', step: steps.length - 1 } }));
+    const commit = steps.length;
+    steps.push({ stmt: { sql: 'COMMIT', args: [] }, condition: { type: 'ok', step: commit - 1 } });
+    steps.push({ stmt: { sql: 'ROLLBACK', args: [] }, condition: { type: 'not', cond: { type: 'ok', step: commit } } });
+    const data = await rawPipeline([{ type: 'batch', batch: { steps } }, { type: 'close' }]);
+    const res = data.results[0];
+    if (!res || res.type === 'error') throw new Error(res?.error?.message || 'Unknown database error');
+    const result = res.response?.result;
+    const failed = (result?.step_errors || []).find(e => e);
+    if (failed) throw new Error(failed.message || 'Query error');
+    if (!result?.step_results?.[commit]) throw new Error('The changes could not be saved');
+  });
+}
+
 export async function testConnection() {
   const result = await execute('SELECT 1');
   return result.rows.length > 0;

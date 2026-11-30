@@ -256,7 +256,7 @@ Balances:
 Account: matched_account_id is the id of the Vintana account (in <vintana_context>) with the same bank and currency, or null if none clearly fits.
 
 For each transaction, choose kind:
-- expense: money paid to a supplier or service, including bank fees and payments to IRAS (tax). Set expense_item_id to the matching provider in <vintana_context> when the name, company or charge label clearly matches the description. If none matches, set expense_item_id to null and suggest a provider:
+- expense: money paid to a supplier or service, including bank fees and payments to IRAS (tax). Set expense_item_id to the matching provider in <vintana_context> when the name, company, charge label or one of its also_billed_as names (what a provider that bills several services is also seen as) clearly matches the description. If none matches, set expense_item_id to null and suggest a provider:
   - name: a short name for the provider, such as "Hotel Mercure".
   - company: the company behind it only when it differs from the name, such as "Accor" for "Hotel Mercure"; otherwise null. Never repeat the name.
   - category: one of the category names given.

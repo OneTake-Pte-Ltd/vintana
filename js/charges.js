@@ -3,6 +3,7 @@ import { getBaseScenarioId } from './schema.js';
 import { employeeCost, isEmployedIn, payrollCategory, loadScenarioEmployees } from './payroll.js';
 import { chargeFromMonthly, generateMonthRange, isChargeMonth, weeklyAnchor, weeklyChargeDates, thresholdCharges } from './utils.js';
 import { loadUpcomingPayouts } from './subscriptions.js';
+import { loadBudgetLines, hasLineSchedules, lineSchedule, lineMonthlyValue, formulaContexts } from './budget.js';
 
 const pad = n => String(n).padStart(2, '0');
 export const monthOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
@@ -23,13 +24,57 @@ export async function loadExpenseValues(scenarioId, startMonth, endMonth) {
   return byKey;
 }
 
+// Gives each expense whose budget lines have their own billing schedule (a merged expense) its lines, as `_lines`, so
+// computeUpcomingCharges and undatedReason handle each line on its own schedule. Formula lines are weighed with this
+// month's figures (`ctx`, loaded when needed). Returns the same items.
+export async function attachLineSchedules(items, scenarioId = null) {
+  const linesBy = await loadBudgetLines();
+  const scheduled = items.filter(i => hasLineSchedules(linesBy[i.id]));
+  if (!scheduled.length) return items;
+  let ctx = {};
+  if (scenarioId && scheduled.some(i => linesBy[i.id].some(l => l.formula))) {
+    const now = monthOf(new Date());
+    ctx = (await formulaContexts(scenarioId, now, now).catch(() => ({})))[now] || {};
+  }
+  scheduled.forEach(i => { i._lines = linesBy[i.id]; i._ctx = ctx; });
+  return items;
+}
+
+// One calendar item per budget line of an expense with line schedules: the line's schedule, the expense's name, the
+// line's name as the charge label, and a month's value split between the lines in proportion to their budgets
+function expandLineSchedules(items, values) {
+  const out = [];
+  for (const item of items) {
+    if (!item._lines) { out.push(item); continue; }
+    const weights = month => item._lines.map(l => lineMonthlyValue(item, l, item._ctx || {}, month));
+    item._lines.forEach((l, idx) => {
+      const s = lineSchedule(item, l);
+      out.push({
+        ...item, ...s, _lines: undefined, line_id: l.id, line_name: l.name, charge_label: l.name,
+        // A threshold line's last charge can't be told apart from the other lines' charges: estimate from today
+        last_charge_date: s.recurrence === 'threshold' ? null : item.last_charge_date,
+        _value: month => {
+          const w = weights(month);
+          const sum = w.reduce((a, b) => a + b, 0);
+          return sum > 0 ? Math.round((values[`${item.id}:${month}`] || 0) * w[idx] / sum) : 0;
+        },
+      });
+    });
+  }
+  return out;
+}
+
 // Charges falling between today and today + `days` (inclusive), soonest first.
 // Recurring expenses need a renewal day to have a date, and quarterly or annual ones also need a start month
 // (their first charge); weekly ones are charged every 7 days from their start month and renewal day (their first
 // charge); threshold-billed ones are estimated from their spending rate (estimated: true), starting from their last
 // charge in an imported statement (`last_charge_date`) or from today; one-time expenses are charged in their start month
 // (on their renewal day, or the 1st when none is set). The amount is one full charge, not the monthly share.
-export function computeUpcomingCharges(items, values, days, now = new Date()) {
+// An expense with line schedules (attachLineSchedules) gives one set of charges per budget line, each with `line_id`.
+export function computeUpcomingCharges(allItems, values, days, now = new Date()) {
+  const items = expandLineSchedules(allItems, values);
+  const valueOf = (item, month) => (item._value ? item._value(month) : values[`${item.id}:${month}`] || 0);
+  const keyOf = item => (item.line_id ? `${item.id}.${item.line_id}` : item.id);
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const until = new Date(today.getTime());
   until.setDate(until.getDate() + days);
@@ -44,12 +89,12 @@ export function computeUpcomingCharges(items, values, days, now = new Date()) {
       const start = last && last < today ? last : new Date(today.getTime() - 864e5);
       // Months before this one (since the last charge) are not loaded: they spend at this month's rate
       const value = month => (!inPeriod(month) ? 0
-        : values[`${item.id}:${month < monthOf(today) ? monthOf(today) : month}`] || 0);
+        : valueOf(item, month < monthOf(today) ? monthOf(today) : month));
       for (const c of thresholdCharges(item, value, start, until)) {
         if (c.date < today) continue; // due before today: not upcoming any more
-        const n = charges.filter(x => x.id === item.id && x.date - c.date === 0).length;
+        const n = charges.filter(x => x.id === item.id && x.line_id === item.line_id && x.date - c.date === 0).length;
         const day = String(c.date.getDate()).padStart(2, '0');
-        charges.push({ ...item, kind: 'expense', key: `e:${item.id}:${c.month}-${day}${n ? '-' + n : ''}`,
+        charges.push({ ...item, kind: 'expense', key: `e:${keyOf(item)}:${c.month}-${day}${n ? '-' + n : ''}`,
           date: c.date, month: c.month, amount: c.amount, estimated: true });
       }
       continue;
@@ -59,10 +104,10 @@ export function computeUpcomingCharges(items, values, days, now = new Date()) {
       for (const date of weeklyChargeDates(weeklyAnchor(item), today, until)) {
         const month = monthOf(date);
         if (!inPeriod(month)) continue;
-        const amount = chargeFromMonthly(values[`${item.id}:${month}`] || 0, 'weekly');
+        const amount = chargeFromMonthly(valueOf(item, month), 'weekly');
         if (!amount) continue;
         const day = String(date.getDate()).padStart(2, '0');
-        charges.push({ ...item, kind: 'expense', key: `e:${item.id}:${month}-${day}`, date, month, amount });
+        charges.push({ ...item, kind: 'expense', key: `e:${keyOf(item)}:${month}-${day}`, date, month, amount });
       }
       continue;
     }
@@ -78,10 +123,10 @@ export function computeUpcomingCharges(items, values, days, now = new Date()) {
       const [y, m] = month.split('-').map(Number);
       const date = new Date(y, m - 1, Math.min(item.renewal_day || 1, daysIn(y, m)));
       if (date < today || date > until) continue;
-      const monthly = values[`${item.id}:${month}`] || 0;
+      const monthly = valueOf(item, month);
       const amount = item.recurrence === 'one_time' ? monthly : chargeFromMonthly(monthly, item.recurrence);
       if (!amount) continue;
-      charges.push({ ...item, kind: 'expense', key: `e:${item.id}:${month}`, date, month, amount });
+      charges.push({ ...item, kind: 'expense', key: `e:${keyOf(item)}:${month}`, date, month, amount });
     }
   }
   return charges.sort((a, b) => a.date - b.date || b.amount - a.amount);
@@ -136,7 +181,7 @@ export function runwayFromData({ items, values, people, payouts = [], settings, 
 export async function loadRunway(scenarioId, cash, burn, settings) {
   const now = new Date();
   const [items, values, { employees }, { payouts }] = await Promise.all([
-    query(ITEMS_WITH_LAST_CHARGE_SQL),
+    query(ITEMS_WITH_LAST_CHARGE_SQL).then(rows => attachLineSchedules(rows, scenarioId)),
     loadExpenseValues(scenarioId, monthOf(now), horizonMonth(RUNWAY_DAYS, now)),
     loadScenarioEmployees(scenarioId),
     loadUpcomingPayouts(scenarioId, RUNWAY_DAYS, settings).catch(() => ({ payouts: [] })),
@@ -157,8 +202,16 @@ export function horizonMonth(days, now = new Date()) {
   return monthOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days));
 }
 
-// Why an expense can't appear on the Cash Calendar page, or null when it can
+// Why an expense can't appear on the Cash Calendar page, or null when it can. An expense with line schedules: the
+// first line that can't.
 export function undatedReason(item, now = new Date()) {
+  if (item._lines) {
+    for (const l of item._lines) {
+      const why = undatedReason({ ...lineSchedule(item, l) }, now);
+      if (why) return why;
+    }
+    return null;
+  }
   if (item.end_month && item.end_month < monthOf(now)) return null; // finished: nothing to schedule
   if (item.recurrence === 'one_time') return item.start_month ? null : 'no month';
   if (item.recurrence === 'threshold') return item.billing_threshold > 0 ? null : 'no threshold';

@@ -15,7 +15,8 @@ import {
   weeklyAnchor, weeklyChargeDatesIn, chargeFromMonthly, monthlyShare,
 } from './utils.js';
 import { loadScenarioEmployees, employeeCost, isEmployedIn } from './payroll.js';
-import { respreadExpense, applyExpensePeriod } from './expenses.js';
+import { respreadExpense, applyExpensePeriod, uniqueAlias } from './expenses.js';
+import { loadBudgetLines, hasLineSchedules } from './budget.js';
 import { loadAccounts, getRate, convert, monthEnd, accountLabel } from './bank.js';
 import { streamChat, AssistantError, assistantChoice, DEFAULT_RELAY_URL } from './assistant.js';
 import { pdfToMarkdown } from './pdfText.js';
@@ -51,14 +52,21 @@ function fileToBase64(file) {
 // What the model needs to match lines to Vintana's own records
 export async function buildContext() {
   const baseId = await baseScenarioId();
-  const [accounts, providers, categories, emp, planned] = await Promise.all([
+  const [accounts, providers, categories, emp, planned, linesBy] = await Promise.all([
     loadAccounts(),
     query(`SELECT ei.id, ei.name, ei.company, ei.charge_label, ei.recurrence, ec.name AS category
            FROM expense_items ei JOIN expense_categories ec ON ec.id = ei.category_id WHERE ei.visible = 1`),
     query('SELECT name FROM expense_categories ORDER BY sort_order'),
     loadScenarioEmployees(baseId),
     query('SELECT id, name, month, amount FROM funding_events WHERE scenario_id = ? AND is_actual = 0', [baseId]).catch(() => []),
+    loadBudgetLines(),
   ]);
+  // A merged expense: the names and statement labels of the expenses it was made from, so their charges still match it
+  providers.forEach(p => {
+    const hints = [...new Set((linesBy[p.id] || []).flatMap(l => [l.name, l.charge_label]).filter(Boolean)
+      .filter(h => h !== p.name && h !== p.charge_label))];
+    if (hints.length) p.also_billed_as = hints;
+  });
   return {
     reporting_currency: getReportingCurrency(),
     accounts: accounts.map(a => ({ id: a.id, bank_name: a.bank_name, label: a.label, currency: a.currency })),
@@ -247,13 +255,7 @@ export function relinkReview(review, providers) {
   return n;
 }
 
-export const uniqueAlias = async (name) => {
-  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'expense';
-  const used = new Set((await query('SELECT alias FROM expense_items WHERE alias IS NOT NULL')).map(r => r.alias));
-  let alias = base;
-  for (let n = 2; used.has(alias); n++) alias = `${base}_${n}`;
-  return alias;
-};
+export { uniqueAlias };
 
 // Saves a reviewed statement. Returns the import id.
 export async function saveReview(review, { replaceImportIds = [] } = {}) {
@@ -464,7 +466,10 @@ export async function findDiscrepancies(importId, settings) {
   const baseId = await baseScenarioId();
 
   // 4. Charges: expected but not seen, different from the forecast, or charged twice
-  const items = await query('SELECT * FROM expense_items WHERE visible = 1');
+  // Expenses whose budget lines have their own schedules (merged expenses) mix several rhythms in one expense:
+  // the per-charge checks below don't apply to them
+  const linesBy = await loadBudgetLines();
+  const items = (await query('SELECT * FROM expense_items WHERE visible = 1')).filter(i => !hasLineSchedules(linesBy[i.id]));
   const seen = await query(`SELECT expense_item_id AS id, month, COUNT(*) AS n, -SUM(amount_reporting) AS total,
       MIN(amount) AS min_a, MAX(amount) AS max_a, MIN(date) AS first_date
     FROM bank_transactions WHERE kind = 'expense' AND expense_item_id IS NOT NULL GROUP BY expense_item_id, month`);

@@ -9,7 +9,7 @@ import {
 } from '../utils.js';
 import {
   loadExpenseValues, computeUpcomingCharges, computePayrollCharges, horizonMonth,
-  runwayFromData, formatRunway, ITEMS_WITH_LAST_CHARGE_SQL, RUNWAY_DAYS,
+  runwayFromData, formatRunway, ITEMS_WITH_LAST_CHARGE_SQL, RUNWAY_DAYS, attachLineSchedules,
 } from '../charges.js';
 import { getBaseScenarioId } from '../schema.js';
 import { saveRunwayDay, loadRunwayHistory, today } from '../runwayHistory.js';
@@ -152,7 +152,7 @@ export default {
                    JOIN expense_items ei ON ei.id = ev.expense_item_id JOIN expense_categories ec ON ec.id = ei.category_id
                    WHERE ev.scenario_id = ? AND ev.month >= ? AND ev.month <= ? AND ec.name LIKE ? GROUP BY ev.month`,
                   [sid, start, end, COGS_PREFIX + '%']),
-            query(ITEMS_WITH_LAST_CHARGE_SQL),
+            query(ITEMS_WITH_LAST_CHARGE_SQL).then(rows => attachLineSchedules(rows, sid)),
             loadExpenseValues(sid, month, horizonMonth(RUNWAY_DAYS)),
             query(`SELECT month, COALESCE(SUM(amount), 0) AS total FROM expense_values
                    WHERE scenario_id = ? AND month >= ? AND month <= ? GROUP BY month`, [sid, start, end]),

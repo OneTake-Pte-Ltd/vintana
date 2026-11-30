@@ -396,6 +396,16 @@ const ADDED_COLUMNS = {
     subcategory_id: 'INTEGER REFERENCES expense_subcategories(id)',
     billing_threshold: 'INTEGER', // cents: for expenses billed each time spend reaches this amount
   },
+  // A budget line can have its own billing schedule (an expense made by merging several expenses from one company:
+  // each one became a line and kept its rhythm). NULL recurrence: the line follows its expense's schedule.
+  expense_budget_lines: {
+    recurrence: 'TEXT',
+    renewal_day: 'INTEGER',
+    start_month: 'TEXT',
+    end_month: 'TEXT',
+    billing_threshold: 'INTEGER', // cents
+    charge_label: 'TEXT',         // how this line's charges were described on bank statements, as a matching hint
+  },
   employees: {
     charge_label: 'TEXT',
   },
