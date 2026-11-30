@@ -25,8 +25,8 @@
  *   WISE_PROFILE_ID         optional: the Wise profile to read; without it, the business profile is used.
  *   AIRWALLEX_CLIENT_ID     } optional: an Airwallex read-only API key (Airwallex > Developer > API keys). Gives
  *   AIRWALLEX_API_KEY       } /v1/balances the Airwallex balances (Balances: read) and /v1/subscriptions the
- *                           Airwallex Billing subscriptions and paid invoices (Billing subscriptions, invoices
- *                           and prices: read).
+ *                           Airwallex Billing subscriptions and paid invoices (Billing > Subscriptions and
+ *                           Invoices: read).
  *   PADDLE_API_KEY          optional: a Paddle Billing API key with Subscriptions: read and Transactions: read
  *                           (Paddle > Developer tools > Authentication). Gives /v1/subscriptions Paddle.
  *   HOTMART_CLIENT_ID       } optional: Hotmart credentials (Hotmart > Tools > Developer credentials): client id,
@@ -155,14 +155,6 @@ function timingSafeEqual(a: string, b: string): boolean {
 async function sha256Hex(text: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
-// True when the caller holds the read-write database token (not the read-only one)
-async function isReadWrite(req: Request): Promise<boolean> {
-  const auth = req.headers.get('authorization') || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  const rw = (process.env.DB_TOKEN_RW_SHA256 || '').trim().toLowerCase();
-  return !!token && /^[0-9a-f]{64}$/.test(rw) && timingSafeEqual(rw, await sha256Hex(token));
 }
 
 async function isAuthorised(req: Request): Promise<boolean> {
@@ -714,11 +706,8 @@ const PADDLE_CALLS = {
 const HOTMART_CALLS = { subscriptions: 'Hotmart, list subscriptions', charges: 'Hotmart, sales history' };
 const AIRWALLEX_CALLS = {
   subscriptions: 'Airwallex, list Billing subscriptions (needs Billing > Subscriptions: read)',
-  price: 'Airwallex, Billing price (needs Billing > Prices: read)',
   charges: 'Airwallex, list Billing invoices (needs Billing > Invoices: read)',
   invoice: 'Airwallex, latest invoice of a subscription (needs Billing > Invoices: read)',
-  subscription: 'Airwallex, read a Billing subscription (needs Billing > Subscriptions: read)',
-  update: 'Airwallex, update a Billing subscription (needs Billing > Subscriptions: write)',
 };
 // `who` names the platform and the call, so an error says which call failed (and which permission it needs)
 async function getJson(url: string, headers: Record<string, string>, who: string) {
@@ -746,7 +735,6 @@ async function paddleSubscriptions(cursor: string | null) {
       plan: (s.items || []).map((i: any) => i?.price?.name || i?.price?.description || i?.product?.name).filter(Boolean).join(', ') || null,
       updated_at: isoOrNull(s.updated_at),
       amount_key: isoOrNull(s.updated_at), // the amount is fetched again when the subscription changes
-      remaining_cycles: null,
     };
   });
   return { items, next: data?.meta?.pagination?.has_more ? paddleAfter(data.meta) : null };
@@ -806,7 +794,7 @@ async function hotmartSubscriptions(cursor: string | null) {
     // Hotmart gives the cycle in days (30, 90, 365...); the app turns it into months
     interval: { unit: 'day', count: num(s?.plan?.recurrency_period) || 30 },
     next_charge_at: isoFromMs(s.date_next_charge), ends_at: null,
-    plan: [s?.product?.name, s?.plan?.name].filter(Boolean).join(' · ') || null, updated_at: null, amount_key: null, remaining_cycles: null,
+    plan: [s?.product?.name, s?.plan?.name].filter(Boolean).join(' · ') || null, updated_at: null, amount_key: null,
   }));
   return { items, next: data?.page_info?.next_page_token || null };
 }
@@ -827,7 +815,7 @@ async function hotmartCharges(since: string, cursor: string | null) {
   return { items, next: data?.page_info?.next_page_token || null };
 }
 
-// Airwallex Billing, with the same key as the balances (it needs Billing subscriptions and invoices: read)
+// Airwallex Billing, with the same key as the balances (it needs Billing > Subscriptions and Invoices: read)
 let airwallexToken: { value: string; until: number } | null = null;
 async function airwallexHeaders() {
   if (!airwallexToken || airwallexToken.until < Date.now()) {
@@ -842,68 +830,34 @@ async function airwallexHeaders() {
   }
   return { Authorization: `Bearer ${airwallexToken.value}` };
 }
-// Cursor "p:<page_after>" or "n:<page number>", depending on how the list paginates
+// Lists answer { items, has_more }; the next page is asked by number (the app stops if a page brings nothing new)
 function airwallexPage(q: URLSearchParams, cursor: string | null) {
-  if (cursor?.startsWith('p:')) q.set('page', cursor.slice(2));
-  if (cursor?.startsWith('n:')) q.set('page_num', cursor.slice(2));
+  if (cursor) q.set('page_num', cursor);
 }
-function airwallexNext(data: any, cursor: string | null) {
-  if (typeof data?.page_after === 'string' && data.page_after) return 'p:' + data.page_after;
-  if (data?.has_more) return 'n:' + ((cursor?.startsWith('n:') ? Number(cursor.slice(2)) : 0) + 1);
-  return null;
-}
-const awxCycle = (o: any) => {
-  const c = o?.recurring || o?.duration || o?.billing_cycle;
-  const unit = String(c?.period_unit || c?.interval || '').toLowerCase();
-  return unit ? { unit, count: num(c?.period) ?? num(c?.interval_count) ?? 1 } : null;
-};
+const airwallexNext = (data: any, cursor: string | null) => (data?.has_more ? String((Number(cursor) || 0) + 1) : null);
 
+// The list gives no price or currency: the app reads them from the latest invoice ("amounts"), and again only when
+// that invoice changes. A subscription set to cancel ends at cancel_at, or at the end of its period.
 async function airwallexSubscriptions(cursor: string | null) {
-  const headers = await airwallexHeaders();
   const q = new URLSearchParams({ status: 'ACTIVE', page_size: '100' });
   airwallexPage(q, cursor);
-  const data = await getJson(`${AIRWALLEX_URL}/api/v1/billing/subscriptions?${q}`, headers, AIRWALLEX_CALLS.subscriptions);
-  const prices = new Map<string, any>();
-  const priceOf = async (id: string) => {
-    if (!prices.has(id)) prices.set(id, await getJson(`${AIRWALLEX_URL}/api/v1/billing/prices/${encodeURIComponent(id)}`, headers, AIRWALLEX_CALLS.price).catch(() => null));
-    return prices.get(id);
-  };
-  const items = [];
-  for (const s of data?.items || []) {
-    const lines = s.items || s.line_items || s.subscription_items || [];
-    let amount = 0, currency = String(s.currency || '').toUpperCase(), interval = awxCycle(s);
-    for (const l of lines) {
-      const price = l.price || (l.price_id ? await priceOf(String(l.price_id)) : null);
-      const unit = num(price?.unit_amount) ?? num(price?.amount) ?? num(l.amount) ?? 0;
-      amount += unit * (num(l.quantity) ?? 1);
-      currency ||= String(price?.currency || '').toUpperCase();
-      interval ||= awxCycle(price);
-    }
-    const periodEnd = isoOrNull(s.current_period_end_at) || isoOrNull(s.current_period_end);
-    items.push({
-      id: String(s.id), status: String(s.status || ''), currency, amount: lines.length ? amount : null,
-      interval: interval || { unit: 'month', count: 1 },
-      next_charge_at: isoOrNull(s.next_billing_at) || periodEnd,
-      ends_at: isoOrNull(s.cancel_at) || isoOrNull(s.ends_at) || (s.cancel_at_period_end ? periodEnd : null),
-      plan: lines.map((l: any) => l?.price?.name || l?.price?.description || l?.description).filter(Boolean).join(', ') || null,
-      updated_at: isoOrNull(s.updated_at),
-      // The list gives no price or currency: the app reads them from the latest invoice ("amounts"), again only
-      // when it changes
+  const data = await getJson(`${AIRWALLEX_URL}/api/v1/billing/subscriptions?${q}`, await airwallexHeaders(), AIRWALLEX_CALLS.subscriptions);
+  const items = (data?.items || []).map((s: any) => {
+    const periodEnd = isoOrNull(s.current_period_end_at);
+    return {
+      id: String(s.id), status: String(s.status || ''), currency: '', amount: null,
+      interval: { unit: String(s?.recurring?.period_unit || 'MONTH').toLowerCase(), count: num(s?.recurring?.period) || 1 },
+      next_charge_at: periodEnd,
+      ends_at: isoOrNull(s.cancel_at) || (s.cancel_at_period_end ? periodEnd : null),
+      plan: null, updated_at: isoOrNull(s.updated_at),
       amount_key: s.latest_invoice_id ? String(s.latest_invoice_id) : null,
-      // Subscriptions sold for a fixed number of cycles stop after them
-      // (only when a total is set: without one, the subscription renews until cancelled)
-      remaining_cycles: (num(s.total_billing_cycles) ?? 0) > 0 ? num(s.remaining_billing_cycles) : null,
-    });
-  }
+    };
+  });
   return { items, next: airwallexNext(data, cursor) };
 }
 
-// An invoice's amount excl. tax (Airwallex invoices give total_amount; tax fields when tax is collected)
-function invoiceAmount(inv: any) {
-  const total = num(inv?.total_amount) ?? num(inv?.amount_paid) ?? num(inv?.amount);
-  const tax = num(inv?.tax_amount) ?? num(inv?.total_tax_amount) ?? 0;
-  return num(inv?.subtotal_amount) ?? num(inv?.amount_excluding_tax) ?? (total === null ? null : total - tax);
-}
+// An invoice's amount: our prices exclude VAT and Airwallex collects none, so total_amount is the amount excl. VAT
+const invoiceAmount = (inv: any) => num(inv?.total_amount);
 
 // Amount and currency of subscriptions, from their latest invoice (ids: invoice ids)
 async function airwallexAmounts(ids: string[]) {
@@ -922,20 +876,18 @@ async function airwallexCharges(since: string, cursor: string | null) {
   const q = new URLSearchParams({ status: 'PAID', page_size: '100', from_created_at: since });
   airwallexPage(q, cursor);
   const data = await getJson(`${AIRWALLEX_URL}/api/v1/billing/invoices?${q}`, await airwallexHeaders(), AIRWALLEX_CALLS.charges);
-  const items = (data?.items || []).map((inv: any) => {
-    const excl = invoiceAmount(inv);
-    return { id: String(inv.id), charged_at: isoOrNull(inv.paid_at) || isoOrNull(inv.created_at),
-      currency: String(inv.currency || '').toUpperCase(), amount: excl };
-  }).filter((c: any) => c.charged_at && c.amount && String(c.id));
+  const items = (data?.items || []).map((inv: any) => ({
+    id: String(inv.id), charged_at: isoOrNull(inv.paid_at), currency: String(inv.currency || '').toUpperCase(), amount: invoiceAmount(inv),
+  })).filter((c: any) => c.charged_at && c.amount);
   return { items, next: airwallexNext(data, cursor) };
 }
 
-// Diagnosis: the first page of each list call, described without its values. For each call: whether it answered,
-// the error if not, the response's top-level keys, the number of items and the first item's structure (field
-// names and types). Only short code-like fields (status, currency, cycle units) show their values, with counts
-// over the page, so a status filter or a field the app doesn't read yet can be spotted. No ids, names, emails or
-// amounts leave the relay.
-const ENUM_KEYS = new Set(['status', 'commission_as', 'action', 'total_billing_cycles', 'remaining_billing_cycles', 'max_charge_cycles', 'currency', 'currency_code', 'period_unit', 'interval', 'frequency', 'period',
+// Diagnosis, for when a platform changes its API: the first page of each list call the sync makes, described
+// without its values. For each call: whether it answered, the error if not, the response's top-level keys, the
+// number of items and the first item's structure (field names and types). Only short code-like fields (status,
+// currency, cycle units) show their values, with counts over the page. No ids, names, emails or amounts leave the
+// relay.
+const ENUM_KEYS = new Set(['status', 'action', 'currency', 'currency_code', 'period_unit', 'interval', 'frequency', 'period',
   'recurrency_period', 'payment_mode', 'payment_type', 'type', 'is_subscription', 'cancel_at_period_end', 'trial', 'origin', 'collection_mode']);
 function shapeOf(v: any, key = '', depth = 0): any {
   if (v === null || v === undefined) return 'null';
@@ -968,23 +920,15 @@ async function diagnose(platform: string) {
     calls.push({ label: PADDLE_CALLS.charges, url: `${PADDLE_URL}/transactions?status=completed,paid&per_page=50&billed_at[GTE]=${encodeURIComponent(since)}`, headers: paddleHeaders,
       counts: ['origin', 'currency_code'] });
   } else if (platform === 'hotmart') {
-    const subs = `${HOTMART_URL}/subscriptions`;
-    const from2010 = Date.UTC(2010, 0, 1);
-    calls.push({ label: HOTMART_CALLS.subscriptions + ' (status ACTIVE)', url: `${subs}?status=ACTIVE&max_results=50`, headers: hotmartHeaders });
-    calls.push({ label: HOTMART_CALLS.subscriptions + ' (any status)', url: `${subs}?max_results=50`, headers: hotmartHeaders });
-    calls.push({ label: HOTMART_CALLS.subscriptions + ' (subscribed since 2010)', url: `${subs}?max_results=50&accession_date=${from2010}&end_accession_date=${now}`, headers: hotmartHeaders });
-    calls.push({ label: HOTMART_CALLS.subscriptions + ' (summary)', url: `${subs}/summary?max_results=50`, headers: hotmartHeaders });
-    calls.push({ label: HOTMART_CALLS.charges + ' (last 60 days)', url: `${HOTMART_URL}/sales/history?max_results=50&start_date=${Date.parse(since)}&end_date=${now}`, headers: hotmartHeaders,
-      counts: ['purchase.status', 'purchase.commission_as', 'purchase.is_subscription', 'purchase.offer.payment_mode', 'purchase.recurrency_number', 'purchase.payment.installments_number', 'purchase.price.currency_code', 'product.id'] });
-    calls.push({ label: HOTMART_CALLS.charges + ' (last 400 days)', url: `${HOTMART_URL}/sales/history?max_results=50&start_date=${now - 400 * 864e5}&end_date=${now}`, headers: hotmartHeaders,
-      counts: ['purchase.commission_as', 'purchase.is_subscription', 'purchase.recurrency_number', 'purchase.payment.installments_number'] });
-    calls.push({ label: 'Hotmart, sales users (who sold: producer, co-producer, affiliate)', url: `${HOTMART_URL}/sales/users?max_results=50&start_date=${Date.parse(since)}&end_date=${now}`, headers: hotmartHeaders });
+    calls.push({ label: HOTMART_CALLS.subscriptions, url: `${HOTMART_URL}/subscriptions?status=ACTIVE&max_results=50&accession_date=${Date.UTC(2010, 0, 1)}&end_accession_date=${now}`,
+      headers: hotmartHeaders, counts: ['status', 'plan.recurrency_period', 'price.currency_code'] });
+    calls.push({ label: HOTMART_CALLS.charges, url: `${HOTMART_URL}/sales/history?max_results=50&start_date=${Date.parse(since)}&end_date=${now}`, headers: hotmartHeaders,
+      counts: ['purchase.status', 'purchase.is_subscription', 'purchase.price.currency_code'] });
   } else {
-    const subs = `${AIRWALLEX_URL}/api/v1/billing/subscriptions`;
-    const counts = ['status', 'cancel_at_period_end', 'total_billing_cycles', 'remaining_billing_cycles', 'recurring.period', 'recurring.period_unit', 'update_at_period_end'];
-    calls.push({ label: AIRWALLEX_CALLS.subscriptions + ' (status ACTIVE)', url: `${subs}?status=ACTIVE&page_size=100`, headers: airwallexHeaders, counts });
+    calls.push({ label: AIRWALLEX_CALLS.subscriptions, url: `${AIRWALLEX_URL}/api/v1/billing/subscriptions?status=ACTIVE&page_size=50`, headers: airwallexHeaders,
+      counts: ['status', 'cancel_at_period_end', 'recurring.period', 'recurring.period_unit'] });
     calls.push({ label: AIRWALLEX_CALLS.charges, url: `${AIRWALLEX_URL}/api/v1/billing/invoices?status=PAID&page_size=50&from_created_at=${encodeURIComponent(since)}`, headers: airwallexHeaders,
-      counts: ['currency', 'status'] });
+      counts: ['status', 'currency'] });
   }
   const out = [];
   for (const c of calls) {
@@ -1040,50 +984,6 @@ async function handleSubscriptions(body: any, origin: string | null) {
   }
 }
 
-// --- TEMPORARY: remove the end date of Airwallex subscriptions ---------------------------------------------------
-// The try-onetake checkout sent subscription_data.duration = one billing cycle, which Airwallex reads as the length of
-// the subscription: every subscription sold until the fix ends after its first period. This clears that end, for
-// the subscriptions the app lists, one by one: it reads each one, changes it only if it is set to end, then reads it
-// again to check. Needs the read-write database token and, on the Airwallex key, Billing > Subscriptions: write
-// (remove that permission afterwards). Remove this section, its route and the Settings button once done.
-const endsOf = (s: any) => ({
-  cancel_at_period_end: s?.cancel_at_period_end ?? null,
-  ends_at: isoOrNull(s?.cancel_at) || isoOrNull(s?.ends_at),
-  total_billing_cycles: num(s?.total_billing_cycles),
-  remaining_billing_cycles: num(s?.remaining_billing_cycles),
-});
-const isEnding = (e: any) => e.cancel_at_period_end === true || !!e.ends_at || (e.total_billing_cycles ?? 0) > 0;
-
-async function handleRemoveEndDates(body: any, origin: string | null) {
-  if (!airwallexConfigured()) return json({ error: 'NOT_CONFIGURED' }, 500, origin);
-  const ids = body.ids;
-  if (!Array.isArray(ids) || !ids.length || ids.length > 25 || !ids.every((i: unknown) => typeof i === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(i))) {
-    return json({ error: 'BAD_REQUEST', message: 'ids must list 1 to 25 Airwallex subscription ids' }, 400, origin);
-  }
-  const results = [];
-  for (const id of ids) {
-    const url = `${AIRWALLEX_URL}/api/v1/billing/subscriptions/${encodeURIComponent(id)}`;
-    try {
-      const headers = await airwallexHeaders();
-      const before = endsOf(await getJson(url, headers, AIRWALLEX_CALLS.subscription));
-      if (!isEnding(before)) { results.push({ id, result: 'unchanged', before }); continue; }
-      const r = await fetch(`${url}/update`, {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        // Field names of the API version this account runs (it still returns cancel_at and total_billing_cycles)
-        body: JSON.stringify({ request_id: crypto.randomUUID(), cancel_at_period_end: false, total_billing_cycles: null }),
-      });
-      if (!r.ok) { results.push({ id, result: 'error', before, error: `${AIRWALLEX_CALLS.update}: ${await errorMessage(r, 'Airwallex')} (HTTP ${r.status})` }); continue; }
-      const after = endsOf(await getJson(url, headers, AIRWALLEX_CALLS.subscription));
-      results.push({ id, result: isEnding(after) ? 'still ending' : 'fixed', before, after });
-    } catch (e) {
-      results.push({ id, result: 'error', error: (e as Error).message || 'Airwallex could not be reached.' });
-    }
-  }
-  console.log(`Remove end dates: ${results.map(r => r.result).join(', ')}`); // results only, no ids
-  return json({ results }, 200, origin);
-}
-
 // --- Routing -----------------------------------------------------------------------------------------------------
 
 const ROUTES: Record<string, number> = { '/v1/chat': MAX_BODY_BYTES, '/v1/statement': STATEMENT_MAX_BYTES, '/v1/profitwell': 4096, '/v1/balances': 1024, '/v1/subscriptions': 4096 };
@@ -1135,14 +1035,7 @@ export async function handle(req: Request): Promise<Response> {
   if (path === '/v1/statement') return handleStatement(body, origin);
   if (path === '/v1/profitwell') return handleProfitwell(body, origin);
   if (path === '/v1/balances') return handleBalances(origin);
-  if (path === '/v1/subscriptions') {
-    // TEMPORARY (remove with the button in Settings): the only call that changes data on a platform
-    if (body.kind === 'remove_end_dates') {
-      if (!(await isReadWrite(req))) return json({ error: 'UNAUTHORIZED', message: 'Removing end dates needs the read-write database token.' }, 401, origin);
-      return handleRemoveEndDates(body, origin);
-    }
-    return handleSubscriptions(body, origin);
-  }
+  if (path === '/v1/subscriptions') return handleSubscriptions(body, origin);
 
   const provider = providerOf(body);
   const refused = checkModel(provider, body.model, origin);

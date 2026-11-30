@@ -138,7 +138,7 @@ export function chargesNeededFrom(cfg, firstDay) {
 
 // A platform's billing interval as { months } or { days }. Hotmart gives days (30, 90, 365): those near a whole
 // number of months become months, so renewals keep their day of the month.
-export function normaliseInterval(unit, count, plan) {
+export function normaliseInterval(unit, count) {
   const u = String(unit || '').toLowerCase().replace(/s$/, '');
   const n = Math.max(1, Number(count) || 1);
   let out;
@@ -149,8 +149,6 @@ export function normaliseInterval(unit, count, plan) {
     const near = [[28, 31, 1], [56, 62, 2], [84, 93, 3], [180, 184, 6], [360, 366, 12]].find(([a, b]) => n >= a && n <= b);
     out = near ? { months: near[2] } : { days: n };
   }
-  // Hotmart quarterly plans say so in their name ("quarterly", "4x"), in case the cycle reads as monthly
-  if (out.months === 1 && /quarterly|trimest|\b4x\b/i.test(plan || '')) out = { months: 3 };
   return out;
 }
 
@@ -178,18 +176,16 @@ const addInterval = (iso, iv, k) => (iv.months ? addMonthsKeepDay(iso, iv.months
 
 // Future charges of active subscriptions from `from` to `until` (inclusive). Each renewal is weighted by the
 // probability the customer is still subscribed: survival^1 at the next renewal, survival^2 at the one after...
-// A renewal date already past (the data is a few days old) counts on `from`. Subscriptions stop at `ends_on`, and
-// after `remaining_cycles` charges when they were sold for a fixed number of cycles.
+// A renewal date already past (the data is a few days old) counts on `from`. Subscriptions stop at `ends_on`.
 // subs: [{ platform, ext_id, currency, amount (cents excl. VAT), interval_unit, interval_count, plan, next_charge_on,
-// ends_on, remaining_cycles }]; churn: { platform: { monthly, quarterly, yearly } } in %.
+// ends_on }]; churn: { platform: { monthly, quarterly, yearly } } in %.
 export function projectCharges(subs, churn, from, until) {
   const out = [];
   for (const s of subs) {
     if (!(s.amount > 0) || !s.currency || !s.next_charge_on) continue;
-    const iv = normaliseInterval(s.interval_unit, s.interval_count, s.plan);
+    const iv = normaliseInterval(s.interval_unit, s.interval_count);
     const survival = renewalSurvival(iv, churn?.[s.platform]);
-    const maxCharges = Number.isFinite(s.remaining_cycles) && s.remaining_cycles !== null ? s.remaining_cycles : 600;
-    for (let k = 0; k < Math.min(600, maxCharges); k++) {
+    for (let k = 0; k < 600; k++) {
       let date = addInterval(s.next_charge_on, iv, k);
       if (date > until) break;
       if (s.ends_on && date >= s.ends_on) break;
