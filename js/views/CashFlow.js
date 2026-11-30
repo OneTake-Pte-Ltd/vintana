@@ -222,56 +222,35 @@ export default {
       const labels = rows.map(r => monthLabel(r.month));
       const data = rows.map(r => r.endCash / 100);
       const zeroIdx = rows.findIndex(r => r.endCash <= 0);
-      const showSettlements = rows.some(r => r.settled);
       const datasets = [
         {
-          type: 'line', label: 'Cash balance', data, yAxisID: 'y', order: 0,
+          label: 'Cash Balance', data,
           borderColor: '#6366f1', backgroundColor: 'rgba(99, 102, 241, 0.08)',
           fill: true, tension: 0.3, pointRadius: 3, pointHoverRadius: 6,
         },
         {
-          type: 'line', label: 'Zero', data: data.map(() => 0), yAxisID: 'y', order: 1,
+          label: 'Zero', data: data.map(() => 0),
           borderColor: '#ef4444', borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, fill: false,
         },
       ];
-      if (showSettlements) {
-        datasets.push({
-          type: 'bar', label: 'Subscription settlements', yAxisID: 'y1', order: 2,
-          data: rows.map(r => (r.settled ? r.revenue / 100 : null)),
-          backgroundColor: 'rgba(16, 185, 129, 0.55)', borderRadius: 4, maxBarThickness: 28,
-        });
-      }
 
       chart = new Chart(chartRef.value.getContext('2d'), {
+        type: 'line',
         data: { labels, datasets },
         options: {
           responsive: true, maintainAspectRatio: false,
-          interaction: { mode: 'index', intersect: false },
           plugins: {
-            legend: { display: showSettlements, position: 'bottom', labels: { usePointStyle: true, boxWidth: 8, filter: i => i.text !== 'Zero' } },
+            legend: { display: false },
             tooltip: {
-              filter: item => item.dataset.label !== 'Zero' && item.raw !== null,
+              filter: item => item.datasetIndex === 0,
               callbacks: {
-                label: ctx => `${ctx.dataset.label}: ${formatCents(Math.round(ctx.raw * 100))}`,
-                afterBody: items => {
-                  const i = items[0]?.dataIndex;
-                  return zeroIdx >= 0 && i === zeroIdx ? 'Cash depleted' : '';
-                },
+                label: ctx => formatCents(Math.round(ctx.raw * 100)),
+                afterLabel: ctx => (zeroIdx >= 0 && ctx.dataIndex === zeroIdx ? 'Cash depleted' : ''),
               },
             },
           },
           scales: {
-            y: {
-              ticks: { callback: v => formatCents(Math.round(v * 100)), maxTicksLimit: 6 },
-              grid: { color: '#f3f4f6' },
-              title: { display: showSettlements, text: 'Cash balance', color: '#6366f1' },
-            },
-            y1: {
-              display: showSettlements, position: 'right', beginAtZero: true,
-              ticks: { callback: v => formatCents(Math.round(v * 100)), maxTicksLimit: 6 },
-              grid: { display: false },
-              title: { display: true, text: 'Settlements per month', color: '#059669' },
-            },
+            y: { ticks: { callback: v => formatCents(Math.round(v * 100)), maxTicksLimit: 6 }, grid: { color: '#f3f4f6' } },
             x: { grid: { display: false } },
           },
         },
@@ -361,9 +340,8 @@ export default {
     <!-- Projected cash balance, with the subscription settlements of each forecast month -->
     <div class="bg-white rounded-xl border border-gray-200 p-5">
       <h2 class="text-sm font-semibold text-gray-700 mb-1">Projected Cash Balance</h2>
-      <p v-if="settledRows" class="text-xs text-gray-400 mb-4">Bars: what Paddle, Hotmart and Airwallex are expected to pay in each month after the last closed month, after fees and churn. These settlements replace MRR in those months.</p>
-      <p v-else class="text-xs text-gray-400 mb-4">Forecast months use MRR. Set up the subscription platforms in Settings to use their expected settlements instead.</p>
-      <div style="height: 300px"><canvas ref="chartRef" role="img" aria-label="Projected cash balance by month, with the subscription settlements expected each month"></canvas></div>
+      <p class="text-xs text-gray-400 mb-4">{{ settledRows ? 'Months after the last closed month count the settlements expected from Paddle, Hotmart and Airwallex (see the Cash Calendar) instead of MRR.' : 'Forecast months use MRR. Set up the subscription platforms in Settings to use their expected settlements instead.' }}</p>
+      <div style="height: 300px"><canvas ref="chartRef" role="img" aria-label="Projected cash balance by month"></canvas></div>
       <p v-if="waterfall.length === 0" class="text-sm text-gray-400 text-center py-8">No data for this period</p>
       <p v-for="e in (subscriptionCash && subscriptionCash.fxErrors) || []" :key="e" class="text-xs text-red-600 mt-2">{{ e }}</p>
     </div>

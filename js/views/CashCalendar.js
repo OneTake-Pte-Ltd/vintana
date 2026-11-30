@@ -1,5 +1,5 @@
 import { query } from '../db.js';
-import { formatCents, monthLabelFull, currentMonth } from '../utils.js';
+import { formatCents, monthLabel, monthLabelFull, currentMonth, addMonths } from '../utils.js';
 import { loadScenarioEmployees } from '../payroll.js';
 import {
   loadExpenseValues, computeUpcomingCharges, computePayrollCharges, horizonMonth, undatedReason,
@@ -7,7 +7,11 @@ import {
 import {
   loadCategoryLookups, categoryOptions, subcategoryOptions, RECURRENCE_OPTIONS, recurrenceLabel, updateExpenseField,
 } from '../expenses.js';
-import { loadUpcomingPayouts } from '../subscriptions.js';
+import { loadSubscriptionCash, payoutLine } from '../subscriptions.js';
+import { PLATFORMS, PLATFORM_LABELS, localToday, daysInMonth } from '../payouts.js';
+
+const CHART_MONTHS = 12;
+const PLATFORM_COLORS = { paddle: '#6366f1', hotmart: '#f59e0b', airwallex: '#10b981' };
 import ExpenseModal from '../../components/ExpenseModal.js';
 
 // Cash Calendar: what leaves the bank (expenses, payroll) and what comes in (settlements from Paddle, Hotmart and
@@ -26,7 +30,7 @@ export default {
   name: 'CashCalendarView',
   components: { ExpenseModal },
   setup() {
-    const { ref, computed, onMounted, watch, inject } = Vue;
+    const { ref, computed, onMounted, onBeforeUnmount, watch, inject, nextTick } = Vue;
     const router = VueRouter.useRouter();
     const scenarioId = inject('scenarioId');
     const settings = inject('settings');
@@ -57,7 +61,6 @@ export default {
       if (!scenarioId.value) return;
       if (!items.value.length) loading.value = true;
       try {
-        const maxDays = Math.max(...WINDOWS.map(w => windowDays(w)));
         const [rows, vals, emp, lookups, pay] = await Promise.all([
           query(`
             SELECT ei.*, ec.name AS category_name,
@@ -67,12 +70,15 @@ export default {
           loadExpenseValues(scenarioId.value, currentMonth(), horizonMonth(Math.max(...WINDOWS.map(w => windowDays(w))))),
           loadScenarioEmployees(scenarioId.value),
           loadCategoryLookups(),
-          loadUpcomingPayouts(scenarioId.value, maxDays, settings.value).catch(e => {
+          // One projection for the chart's 12 months; the list uses its settlements from today
+          loadSubscriptionCash(scenarioId.value, chartEnd(), settings.value).catch(e => {
             toast('Could not compute the settlements: ' + e.message, 'error');
-            return { payouts: [], synced: true };
+            return { payouts: [], byMonth: {}, synced: true };
           }),
         ]);
-        payouts.value = pay.payouts;
+        const todayIso = localToday();
+        payouts.value = pay.payouts.filter(p => p.date >= todayIso).map(payoutLine);
+        byMonth.value = pay.byMonth || {};
         payoutsSynced.value = pay.synced;
         items.value = rows;
         values.value = vals;
@@ -85,6 +91,53 @@ export default {
         loading.value = false;
       }
     };
+    // --- Projected settlements, 12 months from this one, stacked by platform ---
+    const byMonth = ref({});
+    const chartMonths = computed(() => Array.from({ length: CHART_MONTHS }, (_, i) => addMonths(currentMonth(), i)));
+    function chartEnd() {
+      const [y, m] = addMonths(currentMonth(), CHART_MONTHS - 1).split('-').map(Number);
+      return `${y}-${String(m).padStart(2, '0')}-${String(daysInMonth(y, m)).padStart(2, '0')}`;
+    }
+    const chartTotal = computed(() => chartMonths.value.reduce((s, m) => s + (byMonth.value[m]?.total || 0), 0));
+    const chartRef = ref(null);
+    let chart = null;
+    const destroyChart = () => { if (chart) { chart.destroy(); chart = null; } };
+    function renderChart() {
+      destroyChart();
+      if (!chartRef.value || !payoutsSynced.value) return;
+      const ms = chartMonths.value;
+      chart = new Chart(chartRef.value.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: ms.map(monthLabel),
+          datasets: PLATFORMS.map(p => ({
+            label: PLATFORM_LABELS[p], data: ms.map(m => (byMonth.value[m]?.[p] || 0) / 100),
+            backgroundColor: PLATFORM_COLORS[p], borderRadius: 3, stack: 'settlements', maxBarThickness: 40,
+          })),
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } },
+            tooltip: {
+              callbacks: {
+                label: c => `${c.dataset.label}: ${formatCents(Math.round(c.raw * 100))}`,
+                footer: items => `Total: ${formatCents(Math.round(items.reduce((s, i) => s + i.raw, 0) * 100))}`,
+              },
+            },
+          },
+          scales: {
+            x: { stacked: true, grid: { display: false } },
+            y: { stacked: true, beginAtZero: true, ticks: { callback: v => formatCents(Math.round(v * 100)), maxTicksLimit: 6 }, grid: { color: '#f3f4f6' } },
+          },
+        },
+      });
+    }
+    watch(loading, async l => { if (!l) { await nextTick(); renderChart(); } });
+    watch(byMonth, async () => { await nextTick(); renderChart(); });
+    onBeforeUnmount(destroyChart);
+
     onMounted(load);
     watch(scenarioId, load);
     watch(mrrVersion, load);
@@ -199,7 +252,7 @@ export default {
     ];
 
     return {
-      WINDOWS, win, days, windowLabel, periodLabel, includePayroll, includePayouts, payoutsSynced, loading, charges, groups, total, totalIn, net,
+      chartRef, chartTotal, CHART_MONTHS, WINDOWS, win, days, windowLabel, periodLabel, includePayroll, includePayouts, payoutsSynced, loading, charges, groups, total, totalIn, net,
       payrollTotal, nextCharge, nextPayout, undated, isIn, payoutTitle, shortDay,
       columns, sortCol, sortAsc, toggleSort, modalItemId, categories, subcategories, catOptions, subOptionsFor, subName,
       open, saveField, load, RECURRENCE_OPTIONS, formatCents, monthLabelFull, fmtDate, daysAway, kindLabel, recurrenceLabel,
@@ -262,6 +315,12 @@ export default {
             </template>
             <div v-else class="text-sm text-gray-400 mt-3">None</div>
           </div>
+        </div>
+
+        <div v-if="payoutsSynced" class="bg-white rounded-xl border border-gray-200 p-5">
+          <h2 class="text-sm font-semibold text-gray-700 mb-1">Projected settlements <span class="font-normal text-gray-400">next {{ CHART_MONTHS }} months, by platform</span></h2>
+          <p class="text-xs text-gray-400 mb-4">What Paddle, Hotmart and Airwallex are expected to pay into the bank each month, after fees and churn: {{ formatCents(chartTotal) }} in total. This month includes the settlements already received since the 1st.</p>
+          <div style="height: 280px"><canvas ref="chartRef" role="img" aria-label="Projected settlements per month for the next 12 months, stacked by platform: Paddle, Hotmart and Airwallex"></canvas></div>
         </div>
 
         <div class="bg-white rounded-xl border border-gray-200 overflow-x-auto">
