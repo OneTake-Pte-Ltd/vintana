@@ -90,6 +90,11 @@ async function syncSubscriptionList(relayUrl, platform) {
   const items = await allPages(relayUrl, { platform, kind: 'subscriptions' });
   const existing = Object.fromEntries((await query('SELECT ext_id, amount, currency, updated_at FROM sub_subscriptions WHERE platform = ?', [platform]))
     .map(r => [r.ext_id, r]));
+  // What was received and why some of it can't be projected, shown in Settings
+  const skipped = {
+    'no id': items.filter(s => !s.id).length,
+    'no currency': items.filter(s => s.id && !s.currency).length,
+  };
   const rows = items.filter(s => s.id && s.currency).map(s => {
     const old = existing[s.id];
     // Paddle's amount comes separately: keep the known one while the subscription hasn't changed
@@ -107,6 +112,7 @@ async function syncSubscriptionList(relayUrl, platform) {
     });
   }
   await inChunks(stmts);
+  skipped['no next charge date'] = rows.filter(s => !day(s.next_charge_at)).length;
 
   // Paddle: the next charge of new or changed subscriptions, a batch at a time (saved as it goes, so an interrupted
   // sync resumes where it stopped). Paced to stay under Paddle's rate limit on a first sync.
@@ -121,7 +127,8 @@ async function syncSubscriptionList(relayUrl, platform) {
       })));
     }
   }
-  return rows.length;
+  if (platform !== 'paddle') skipped['no amount'] = rows.filter(s => !(s.amountCents > 0)).length;
+  return { received: items.length, kept: rows.length, skipped: Object.fromEntries(Object.entries(skipped).filter(([, n]) => n)) };
 }
 
 async function syncCharges(relayUrl, platform, cfg, settings, state) {
@@ -136,7 +143,7 @@ async function syncCharges(relayUrl, platform, cfg, settings, state) {
   }));
   stmts.push({ sql: 'DELETE FROM sub_charges WHERE platform = ? AND charged_on < ?', args: [platform, needed] });
   await inChunks(stmts);
-  return { from: needed, through: today, fetched: items.length };
+  return { from: needed, through: today, fetched: items.length, kept: stmts.length - 1 };
 }
 
 let running = null;
@@ -157,14 +164,24 @@ async function doSync() {
 
   await Promise.all(PLATFORMS.map(async platform => {
     const prev = platforms[platform] || {};
+    // Subscriptions and charges are separate calls: one failing doesn't stop the other, and each error says which
+    const out = { ...prev, configured: true, at: now, errors: [] };
     try {
       const subs = await syncSubscriptionList(relayUrl, platform);
-      const charges = await syncCharges(relayUrl, platform, cfgs[platform], settings, prev);
-      platforms[platform] = { configured: true, at: now, subs, from: charges.from, through: charges.through, error: null };
+      Object.assign(out, { subs: subs.kept, received: subs.received, skipped: subs.skipped });
     } catch (e) {
-      if (e.code === 'NOT_CONFIGURED') platforms[platform] = { configured: false, at: now };
-      else platforms[platform] = { ...prev, configured: true, error: e.message || String(e), errorAt: now };
+      if (e.code === 'NOT_CONFIGURED') { platforms[platform] = { configured: false, at: now }; return; }
+      out.errors.push(e.message || String(e));
     }
+    try {
+      const charges = await syncCharges(relayUrl, platform, cfgs[platform], settings, prev);
+      Object.assign(out, { from: charges.from, through: charges.through, chargesReceived: charges.fetched });
+    } catch (e) {
+      out.errors.push(e.message || String(e));
+    }
+    out.error = out.errors.join(' · ') || null;
+    if (out.error) out.errorAt = now;
+    platforms[platform] = out;
   }));
   const next = { at: now, platforms };
   await updateSettings({ subs_sync: next });
@@ -201,6 +218,12 @@ export async function cacheSummary() {
   subs.forEach(r => { if (out[r.platform]) Object.assign(out[r.platform], { subs: r.n, priced: r.priced || 0 }); });
   charges.forEach(r => { if (out[r.platform]) out[r.platform].charges = r.n; });
   return out;
+}
+
+// What each platform's API returns, described without values (relay "diagnose"), to fix a sync that keeps nothing
+export async function diagnosePlatform(platform) {
+  const settings = await getSettings();
+  return relayCall(settings?.assistant_relay_url, { platform, kind: 'diagnose' });
 }
 
 // --- Churn rates per scenario ----------------------------------------------------------------------------------
