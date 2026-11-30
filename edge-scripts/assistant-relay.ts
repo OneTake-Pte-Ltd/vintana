@@ -1000,14 +1000,33 @@ async function isReadWrite(req: Request): Promise<boolean> {
   return !!token && /^[0-9a-f]{64}$/.test(rw) && timingSafeEqual(rw, await sha256Hex(token));
 }
 
+// This account's Airwallex API version is older than some Billing endpoints (billing customers, for one): a call
+// refused for that is made again with a newer version, for that call only
+const AIRWALLEX_NEWER_VERSION = '2025-08-29';
+async function awxGet(path: string, headers: Record<string, string>, who: string) {
+  const r = await fetch(`${AIRWALLEX_URL}${path}`, { headers });
+  if (r.ok) return r.json();
+  const message = await errorMessage(r, 'Airwallex');
+  if (!/newer API version|x-api-version/i.test(message)) throw new UpstreamError(`${who}: ${message} (HTTP ${r.status})`);
+  return getJson(`${AIRWALLEX_URL}${path}`, { ...headers, 'x-api-version': AIRWALLEX_NEWER_VERSION }, `${who} (API version ${AIRWALLEX_NEWER_VERSION})`);
+}
+
 // The plan's price name: from the subscription's items if it has any, else from its latest invoice's line items;
 // the line with the highest amount (the others are 0 € bonuses). The price is read when only its id is known.
 async function awxPriceName(sub: any, headers: Record<string, string>) {
   const tried: string[] = [];
   let lines: any[] = sub.items || sub.line_items || sub.subscription_items || [];
+  if (!lines.length) {
+    // The newer API version lists a subscription's items
+    const newer = await getJson(`${AIRWALLEX_URL}/api/v1/billing/subscriptions/${encodeURIComponent(sub.id)}`, { ...headers, 'x-api-version': AIRWALLEX_NEWER_VERSION },
+      `Airwallex, subscription (API version ${AIRWALLEX_NEWER_VERSION})`).catch((e: Error) => ({ error: e.message }));
+    lines = newer?.items || newer?.line_items || newer?.subscription_items || [];
+    if (newer?.error) tried.push(newer.error);
+    else if (!lines.length) tried.push(`subscription (API version ${AIRWALLEX_NEWER_VERSION}): no items (keys ${Object.keys(newer || {}).join(', ')})`);
+  }
   if (!lines.length && sub.latest_invoice_id) {
     tried.push('invoice line items');
-    const li = await getJson(`${AIRWALLEX_URL}/api/v1/billing/invoices/${encodeURIComponent(sub.latest_invoice_id)}/line_items`, headers, 'Airwallex, invoice line items')
+    const li = await awxGet(`/api/v1/billing/invoices/${encodeURIComponent(sub.latest_invoice_id)}/line_items`, headers, 'Airwallex, invoice line items')
       .catch((e: Error) => ({ error: e.message }));
     lines = Array.isArray(li?.items) ? li.items : Array.isArray(li) ? li : [];
     if (li?.error) tried.push(li.error);
@@ -1019,10 +1038,10 @@ async function awxPriceName(sub: any, headers: Record<string, string>) {
   let name = line?.price?.name || line?.price?.description || null;
   const priceId = line?.price_id || line?.price?.id;
   if (!name && priceId) {
-    const price = await getJson(`${AIRWALLEX_URL}/api/v1/billing/prices/${encodeURIComponent(priceId)}`, headers, 'Airwallex, price').catch(() => null);
+    const price = await awxGet(`/api/v1/billing/prices/${encodeURIComponent(priceId)}`, headers, 'Airwallex, price').catch(() => null);
     name = price?.name || price?.description || null;
     if (!name && price?.product_id) {
-      const product = await getJson(`${AIRWALLEX_URL}/api/v1/billing/products/${encodeURIComponent(price.product_id)}`, headers, 'Airwallex, product').catch(() => null);
+      const product = await awxGet(`/api/v1/billing/products/${encodeURIComponent(price.product_id)}`, headers, 'Airwallex, product').catch(() => null);
       name = product?.name || null;
     }
     if (!name) tried.push(`price ${priceId}: no name`);
@@ -1047,7 +1066,7 @@ async function profitwellRow(id: string) {
   const headers = await airwallexHeaders();
   const sub = await getJson(`${AIRWALLEX_URL}/api/v1/billing/subscriptions/${encodeURIComponent(id)}`, headers, AIRWALLEX_CALLS.subscriptions);
   const customer = sub.customer_id
-    ? await getJson(`${AIRWALLEX_URL}/api/v1/billing/billing_customers/${encodeURIComponent(sub.customer_id)}`, headers, 'Airwallex, billing customer (needs Billing > Customers: read)')
+    ? await awxGet(`/api/v1/billing/billing_customers/${encodeURIComponent(sub.customer_id)}`, headers, 'Airwallex, billing customer (needs Billing > Customers: read)')
     : null;
   const invoice = sub.latest_invoice_id
     ? await getJson(`${AIRWALLEX_URL}/api/v1/billing/invoices/${encodeURIComponent(sub.latest_invoice_id)}`, headers, AIRWALLEX_CALLS.invoice)
