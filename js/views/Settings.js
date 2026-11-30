@@ -494,7 +494,7 @@ export default {
       try { await navigator.clipboard.writeText(diagnosis.value[p].text); toast('Copied', 'success'); }
       catch { toast('Copy failed; select the text and copy it by hand', 'error'); }
     };
-    const skippedText = st => Object.entries(st?.skipped || {}).map(([why, n]) => `${n} ${why}`).join(', ');
+    const skippedText = st => Object.entries(st?.skipped || {}).map(([why, n]) => `${n} ${why}`).join('; ');
     const fmtDay = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
     const fmtDayLong = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
     // "The Dec 23 settlement covers the sales charged from Nov 8 to Dec 7", from the values being edited
@@ -780,7 +780,7 @@ export default {
                 </template>
                 <template v-else> not synced yet</template>
                 <span v-if="platformState[p] && platformState[p].received !== undefined" class="block text-gray-500">
-                  Last sync received {{ platformState[p].received }} subscription{{ platformState[p].received === 1 ? '' : 's' }}<template v-if="skippedText(platformState[p])">; not projected: {{ skippedText(platformState[p]) }}</template><template v-if="platformState[p].chargesReceived !== undefined">, and {{ platformState[p].chargesReceived }} sale{{ platformState[p].chargesReceived === 1 ? '' : 's' }}</template>.
+                  Last sync received {{ platformState[p].received }} subscription{{ platformState[p].received === 1 ? '' : 's' }}<template v-if="platformState[p].chargesReceived !== undefined"> and {{ platformState[p].chargesReceived }} new sale{{ platformState[p].chargesReceived === 1 ? '' : 's' }}</template>.<template v-if="skippedText(platformState[p])"> Not projected: {{ skippedText(platformState[p]) }}.</template>
                 </span>
                 <span v-if="platformState[p] && platformState[p].error" class="block text-red-600">Last sync failed: {{ platformState[p].error }}</span>
                 <span v-if="!platformHealth || platformHealth[p]" class="block">

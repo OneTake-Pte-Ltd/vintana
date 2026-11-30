@@ -53,11 +53,15 @@ async function relayCall(relayUrl, body) {
 async function allPages(relayUrl, body) {
   const items = [];
   let cursor = null;
+  const seen = new Set();
   for (let i = 0; i < MAX_PAGES; i++) {
     const page = await relayCall(relayUrl, { ...body, cursor });
-    items.push(...(page.items || []));
+    const fresh = (page.items || []).filter(it => !seen.has(it.id));
+    fresh.forEach(it => seen.add(it.id));
+    items.push(...fresh);
     cursor = page.next || null;
-    if (!cursor) break;
+    // A platform that ignores the paging parameter returns the same page again: stop rather than loop
+    if (!cursor || !fresh.length) break;
   }
   return items;
 }
@@ -86,48 +90,70 @@ export function firstOpenDay(settings) {
 
 // --- Sync ------------------------------------------------------------------------------------------------------
 
+// Platforms whose list doesn't give the amount: it is fetched separately ("amounts") for new or changed
+// subscriptions, by key (Paddle: the subscription, again when it is updated; Airwallex: its latest invoice)
+const AMOUNTS_BY = { paddle: s => s.id, airwallex: s => s.amount_key };
+
 async function syncSubscriptionList(relayUrl, platform) {
   const items = await allPages(relayUrl, { platform, kind: 'subscriptions' });
-  const existing = Object.fromEntries((await query('SELECT ext_id, amount, currency, updated_at FROM sub_subscriptions WHERE platform = ?', [platform]))
+  const existing = Object.fromEntries((await query('SELECT ext_id, amount, currency, amount_key FROM sub_subscriptions WHERE platform = ?', [platform]))
     .map(r => [r.ext_id, r]));
-  // What was received and why some of it can't be projected, shown in Settings
-  const skipped = {
-    'no id': items.filter(s => !s.id).length,
-    'no currency': items.filter(s => s.id && !s.currency).length,
-  };
-  const rows = items.filter(s => s.id && s.currency).map(s => {
+  const separate = AMOUNTS_BY[platform];
+  const rows = items.filter(s => s.id).map(s => {
     const old = existing[s.id];
-    // Paddle's amount comes separately: keep the known one while the subscription hasn't changed
-    const keep = platform === 'paddle' && old && old.amount !== null && old.updated_at && old.updated_at === s.updated_at;
-    return { ...s, amountCents: keep ? old.amount : cents(s.amount) };
+    // Keep a known amount (and its currency) while its key hasn't changed
+    const keep = separate && old && old.amount !== null && old.amount_key && old.amount_key === s.amount_key;
+    return { ...s, amountCents: keep ? old.amount : separate ? null : cents(s.amount), currency: (keep ? old.currency : s.currency) || '' };
   });
   const stmts = [{ sql: 'DELETE FROM sub_subscriptions WHERE platform = ?', args: [platform] }];
   for (const s of rows) {
     stmts.push({
       sql: `INSERT OR REPLACE INTO sub_subscriptions (platform, ext_id, status, plan, currency, amount, interval_unit, interval_count,
-            next_charge_on, ends_on, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            next_charge_on, ends_on, updated_at, amount_key, remaining_cycles) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [platform, s.id, s.status || null, s.plan || null, s.currency.toUpperCase(), s.amountCents,
         String(s.interval?.unit || 'month').toLowerCase(), Math.max(1, Math.round(s.interval?.count || 1)),
-        day(s.next_charge_at), day(s.ends_at), s.updated_at || null],
+        day(s.next_charge_at), day(s.ends_at), s.updated_at || null, s.amount_key || null,
+        Number.isFinite(s.remaining_cycles) ? s.remaining_cycles : null],
     });
   }
   await inChunks(stmts);
-  skipped['no next charge date'] = rows.filter(s => !day(s.next_charge_at)).length;
 
-  // Paddle: the next charge of new or changed subscriptions, a batch at a time (saved as it goes, so an interrupted
-  // sync resumes where it stopped). Paced to stay under Paddle's rate limit on a first sync.
-  if (platform === 'paddle') {
-    const missing = rows.filter(s => s.amountCents === null && !s.ends_at).map(s => s.id);
-    for (let i = 0; i < missing.length; i += PADDLE_AMOUNTS_BATCH) {
-      if (i > 0 && missing.length > 200) await sleep(7000);
-      const { items: amounts = [] } = await relayCall(relayUrl, { platform, kind: 'amounts', ids: missing.slice(i, i + PADDLE_AMOUNTS_BATCH) });
-      await batch(amounts.filter(a => a.amount !== null).map(a => ({
+  // Amounts of new or changed subscriptions, a batch at a time (saved as it goes, so an interrupted sync resumes
+  // where it stopped), paced on a first sync to stay under the platform's rate limit. Not for subscriptions that
+  // won't be charged again.
+  if (separate) {
+    const renews = s => day(s.next_charge_at) && !(s.ends_at && day(s.ends_at) <= day(s.next_charge_at)) && s.remaining_cycles !== 0;
+    const byKey = new Map();
+    rows.filter(s => s.amountCents === null && renews(s) && separate(s)).forEach(s => {
+      const k = separate(s);
+      byKey.set(k, [...(byKey.get(k) || []), s.id]);
+    });
+    const keys = [...byKey.keys()];
+    for (let i = 0; i < keys.length; i += PADDLE_AMOUNTS_BATCH) {
+      if (i > 0 && keys.length > 200) await sleep(7000);
+      const { items: amounts = [] } = await relayCall(relayUrl, { platform, kind: 'amounts', ids: keys.slice(i, i + PADDLE_AMOUNTS_BATCH) });
+      await batch(amounts.filter(a => a.amount !== null && a.currency).flatMap(a => (byKey.get(a.id) || []).map(id => ({
         sql: 'UPDATE sub_subscriptions SET amount = ?, currency = ? WHERE platform = ? AND ext_id = ?',
-        args: [cents(a.amount), (a.currency || '').toUpperCase() || 'EUR', platform, a.id],
-      })));
+        args: [cents(a.amount), a.currency.toUpperCase(), platform, id],
+      }))));
     }
   }
-  if (platform !== 'paddle') skipped['no amount'] = rows.filter(s => !(s.amountCents > 0)).length;
+
+  // What was received and why some of it isn't projected, shown in Settings
+  const [c] = await query(`SELECT
+      SUM(CASE WHEN next_charge_on IS NULL AND ends_on IS NOT NULL THEN 1 ELSE 0 END) AS cancelling,
+      SUM(CASE WHEN next_charge_on IS NOT NULL AND ends_on IS NOT NULL AND ends_on <= next_charge_on THEN 1 ELSE 0 END) AS ending,
+      SUM(CASE WHEN remaining_cycles = 0 AND NOT (ends_on IS NOT NULL AND (next_charge_on IS NULL OR ends_on <= next_charge_on)) THEN 1 ELSE 0 END) AS last_cycle,
+      SUM(CASE WHEN next_charge_on IS NULL AND ends_on IS NULL THEN 1 ELSE 0 END) AS no_date,
+      SUM(CASE WHEN next_charge_on IS NOT NULL AND (ends_on IS NULL OR ends_on > next_charge_on) AND (remaining_cycles IS NULL OR remaining_cycles > 0)
+               AND (amount IS NULL OR amount <= 0 OR currency = '') THEN 1 ELSE 0 END) AS no_amount
+    FROM sub_subscriptions WHERE platform = ?`, [platform]);
+  const skipped = {
+    'end before their next charge (cancellation scheduled)': (c?.cancelling || 0) + (c?.ending || 0),
+    'are in their last billing cycle': c?.last_cycle || 0,
+    'have no next charge date': c?.no_date || 0,
+    'have no known amount yet': c?.no_amount || 0,
+  };
   return { received: items.length, kept: rows.length, skipped: Object.fromEntries(Object.entries(skipped).filter(([, n]) => n)) };
 }
 
