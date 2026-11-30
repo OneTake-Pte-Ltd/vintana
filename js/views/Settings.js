@@ -1,7 +1,7 @@
 import { clearCredentials, getCredentials, query, execute, batch } from '../db.js';
 import { CURRENCIES, monthLabelFull, currentMonth, prevMonth } from '../utils.js';
 import { PLATFORMS, PLATFORM_LABELS, payoutSettings, describeWindow, localToday } from '../payouts.js';
-import { syncSubscriptions, syncState, cacheSummary } from '../subscriptions.js';
+import { syncSubscriptions, syncState, cacheSummary, diagnosePlatform } from '../subscriptions.js';
 import { loadCategoryLookups, categoryOptions } from '../expenses.js';
 import { PROVIDERS, DEFAULT_MODEL, DEFAULT_RELAY_URL, sha256Hex, fetchModels, relayHealth } from '../assistant.js';
 import { getSettings, updateSettings, resetAllData } from '../schema.js';
@@ -479,6 +479,22 @@ export default {
         platformSyncing.value = false;
       }
     };
+    // Diagnosis: what a platform's API returns, without values, to copy into a support request
+    const diagnosis = ref({}); // platform -> { loading, text, error }
+    const diagnose = async p => {
+      diagnosis.value = { ...diagnosis.value, [p]: { loading: true } };
+      try {
+        const d = await diagnosePlatform(p);
+        diagnosis.value = { ...diagnosis.value, [p]: { text: JSON.stringify(d, null, 2) } };
+      } catch (e) {
+        diagnosis.value = { ...diagnosis.value, [p]: { error: e.message } };
+      }
+    };
+    const copyDiagnosis = async p => {
+      try { await navigator.clipboard.writeText(diagnosis.value[p].text); toast('Copied', 'success'); }
+      catch { toast('Copy failed; select the text and copy it by hand', 'error'); }
+    };
+    const skippedText = st => Object.entries(st?.skipped || {}).map(([why, n]) => `${n} ${why}`).join(', ');
     const fmtDay = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
     const fmtDayLong = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
     // "The Dec 23 settlement covers the sales charged from Nov 8 to Dec 7", from the values being edited
@@ -693,6 +709,7 @@ export default {
       liveRows, liveConfigured, liveError, liveRefreshing, refreshLive, liveLastFetch, liveOptions, liveDisplay, LIVE_SOURCES, showTokenHash, copyTokenHash,
       expCategories, subcategories, subUsage, newSub, expCategoryOptions, subsOf, closeWarning,
       PLATFORMS, PLATFORM_LABELS, platformForm, platformHealth, platformCounts, platformState, platformSyncing, syncPlatforms, windowHelp,
+      diagnosis, diagnose, copyDiagnosis, skippedText,
       addSubcategory, updateSubcategory, deleteSubcategory,
     };
   },
@@ -762,7 +779,20 @@ export default {
                   {{ (platformCounts[p] || {}).charges || 0 }} recent sales<template v-if="platformState[p].at">, synced {{ new Date(platformState[p].at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) }}</template>
                 </template>
                 <template v-else> not synced yet</template>
+                <span v-if="platformState[p] && platformState[p].received !== undefined" class="block text-gray-500">
+                  Last sync received {{ platformState[p].received }} subscription{{ platformState[p].received === 1 ? '' : 's' }}<template v-if="skippedText(platformState[p])">; not projected: {{ skippedText(platformState[p]) }}</template><template v-if="platformState[p].chargesReceived !== undefined">, and {{ platformState[p].chargesReceived }} sale{{ platformState[p].chargesReceived === 1 ? '' : 's' }}</template>.
+                </span>
                 <span v-if="platformState[p] && platformState[p].error" class="block text-red-600">Last sync failed: {{ platformState[p].error }}</span>
+                <span v-if="!platformHealth || platformHealth[p]" class="block">
+                  <button type="button" @click="diagnose(p)" :disabled="diagnosis[p] && diagnosis[p].loading" class="text-indigo-600 hover:text-indigo-800 disabled:opacity-50">{{ diagnosis[p] && diagnosis[p].loading ? 'Checking...' : 'Diagnose' }}</button>
+                  <span class="text-gray-400"> shows what {{ PLATFORM_LABELS[p] }} returns: field names, types and statuses, no customer data or amounts.</span>
+                </span>
+                <span v-if="diagnosis[p] && diagnosis[p].error" class="block text-red-600">{{ diagnosis[p].error }}</span>
+                <span v-if="diagnosis[p] && diagnosis[p].text" class="block mt-1">
+                  <pre class="max-h-64 overflow-auto rounded border border-gray-200 bg-white p-2 text-[11px] leading-4 text-gray-700 whitespace-pre">{{ diagnosis[p].text }}</pre>
+                  <button type="button" @click="copyDiagnosis(p)" class="mt-1 text-indigo-600 hover:text-indigo-800">Copy</button>
+                  <button type="button" @click="diagnosis = { ...diagnosis, [p]: null }" class="mt-1 ml-3 text-gray-500 hover:text-gray-800">Hide</button>
+                </span>
               </div>
             </div>
             <button @click="syncPlatforms" :disabled="platformSyncing" class="px-3 py-1.5 text-xs rounded-md bg-white border border-gray-200 hover:bg-gray-100 disabled:opacity-50">{{ platformSyncing ? 'Syncing... (the first sync can take a few minutes)' : 'Sync now' }}</button>
