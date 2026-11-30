@@ -1,7 +1,7 @@
 import { query, execute } from '../db.js';
 import { formatCents, monthLabel, generateMonthRange, currentMonth, prevMonth, getReportingCurrency } from '../utils.js';
 import { payrollCategory } from '../payroll.js';
-import { loadAccounts, loadBalances, cashTotals, accountLabel, monthEnd, cashPosition, cashSourceText } from '../bank.js';
+import { loadAccounts, loadBalances, cashTotals, accountLabel, monthEnd, cashPosition, cashSourceText, bankMonths } from '../bank.js';
 import { loadLiveBalances } from '../liveBalances.js';
 import { loadRunway, formatRunway } from '../charges.js';
 import { loadMrrTotals } from '../profitwell.js';
@@ -106,8 +106,7 @@ export default {
         fxErrors.value = [...new Set(Object.values(totals).flatMap(t => t.errors))];
 
         // Bank months: every account has a statement covering the whole month. Their flows come from the bank.
-        const covers = (i, m) => i.period_start <= `${m}-01` && i.period_end >= monthEnd(m);
-        const bankSet = new Set(ms.filter(m => acc.length && acc.every(a => imports.some(i => i.account_id === a.id && covers(i, m)))));
+        const bankSet = bankMonths(ms, acc, imports);
         bankMonths.value = bankSet;
         const bankLines = bankSet.size ? await query(`SELECT bt.month, bt.kind, bt.amount_reporting AS amount, ec.name AS category, e.department
             FROM bank_transactions bt

@@ -984,6 +984,124 @@ async function handleSubscriptions(body: any, origin: string | null) {
   }
 }
 
+// --- TEMPORARY: add Airwallex subscriptions to ProfitWell (one-off; remove with its Settings button) -----------
+// Airwallex has no ProfitWell integration. For each subscription id, "profitwell_preview" gathers what would be sent:
+// the customer's email, the price's name, its interval and amount (latest invoice), the start date, and whether
+// ProfitWell already has a customer with that email (the subscription is then added to that customer). Nothing is
+// written. "profitwell_add" gathers the same again and creates the subscription in ProfitWell, keyed by email.
+// Both need the read-write database token. ProfitWell's write calls take the same private token as the metrics.
+const PROFITWELL_API = 'https://api.profitwell.com/v2';
+const pwHeaders = () => ({ Authorization: (process.env.PROFITWELL_API_TOKEN || '').trim(), 'Content-Type': 'application/json' });
+
+async function isReadWrite(req: Request): Promise<boolean> {
+  const auth = req.headers.get('authorization') || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const rw = (process.env.DB_TOKEN_RW_SHA256 || '').trim().toLowerCase();
+  return !!token && /^[0-9a-f]{64}$/.test(rw) && timingSafeEqual(rw, await sha256Hex(token));
+}
+
+// The plan's price name: from the subscription's items if it has any, else from its latest invoice's line items;
+// the line with the highest amount (the others are 0 € bonuses). The price is read when only its id is known.
+async function awxPriceName(sub: any, headers: Record<string, string>) {
+  const tried: string[] = [];
+  let lines: any[] = sub.items || sub.line_items || sub.subscription_items || [];
+  if (!lines.length && sub.latest_invoice_id) {
+    tried.push('invoice line items');
+    const li = await getJson(`${AIRWALLEX_URL}/api/v1/billing/invoices/${encodeURIComponent(sub.latest_invoice_id)}/line_items`, headers, 'Airwallex, invoice line items')
+      .catch((e: Error) => ({ error: e.message }));
+    lines = Array.isArray(li?.items) ? li.items : Array.isArray(li) ? li : [];
+    if (li?.error) tried.push(li.error);
+    else if (!lines.length) tried.push(`invoice line items: no items (keys ${Object.keys(li || {}).join(', ')})`);
+  }
+  const amountOf = (l: any) => num(l?.amount) ?? num(l?.total_amount) ?? num(l?.unit_amount) ?? num(l?.price?.unit_amount) ?? 0;
+  const line = [...lines].sort((x, y) => amountOf(y) - amountOf(x))[0];
+  if (!line) return { name: null, tried };
+  let name = line?.price?.name || line?.price?.description || null;
+  const priceId = line?.price_id || line?.price?.id;
+  if (!name && priceId) {
+    const price = await getJson(`${AIRWALLEX_URL}/api/v1/billing/prices/${encodeURIComponent(priceId)}`, headers, 'Airwallex, price').catch(() => null);
+    name = price?.name || price?.description || null;
+    if (!name && price?.product_id) {
+      const product = await getJson(`${AIRWALLEX_URL}/api/v1/billing/products/${encodeURIComponent(price.product_id)}`, headers, 'Airwallex, product').catch(() => null);
+      name = product?.name || null;
+    }
+    if (!name) tried.push(`price ${priceId}: no name`);
+  }
+  if (!name && line?.description) name = String(line.description);
+  if (!name) tried.push(`line keys: ${Object.keys(line).join(', ')}`);
+  return { name, tried };
+}
+
+// ProfitWell customer with this email, if any: { found, user_id } or { error }
+async function pwCustomerByEmail(email: string) {
+  const r = await fetch(`${PROFITWELL_API}/customers/?email=${encodeURIComponent(email)}`, { headers: pwHeaders() });
+  if (r.status === 404) return { found: false };
+  if (!r.ok) return { found: false, error: `ProfitWell customer lookup: ${await errorMessage(r, 'ProfitWell')} (HTTP ${r.status})` };
+  const data = await r.json().catch(() => null);
+  const list = Array.isArray(data) ? data : Array.isArray(data?.customers) ? data.customers : Array.isArray(data?.data) ? data.data : data ? [data] : [];
+  const c = list.find((x: any) => x && (x.user_id || x.id || x.customer_id));
+  return c ? { found: true, user_id: String(c.user_id || c.id || c.customer_id) } : { found: false };
+}
+
+async function profitwellRow(id: string) {
+  const headers = await airwallexHeaders();
+  const sub = await getJson(`${AIRWALLEX_URL}/api/v1/billing/subscriptions/${encodeURIComponent(id)}`, headers, AIRWALLEX_CALLS.subscriptions);
+  const customer = sub.customer_id
+    ? await getJson(`${AIRWALLEX_URL}/api/v1/billing/billing_customers/${encodeURIComponent(sub.customer_id)}`, headers, 'Airwallex, billing customer (needs Billing > Customers: read)')
+    : null;
+  const invoice = sub.latest_invoice_id
+    ? await getJson(`${AIRWALLEX_URL}/api/v1/billing/invoices/${encodeURIComponent(sub.latest_invoice_id)}`, headers, AIRWALLEX_CALLS.invoice)
+    : null;
+  const { name, tried } = await awxPriceName(sub, headers);
+  const unit = String(sub?.recurring?.period_unit || '').toUpperCase(), period = num(sub?.recurring?.period);
+  const interval = period === 1 && unit === 'YEAR' ? 'year' : period === 1 && unit === 'MONTH' ? 'month' : null;
+  const startIso = isoOrNull(sub.created_at) || isoOrNull(sub.current_period_start_at);
+  const amount = invoiceAmount(invoice);
+  const email = String(customer?.email || '').trim().toLowerCase();
+  const problems = [];
+  if (sub.status !== 'ACTIVE') problems.push(`status ${sub.status}`);
+  if (!email) problems.push('no customer email');
+  if (!name) problems.push('price name not found (' + tried.join('; ') + ')');
+  if (!interval) problems.push(`billing cycle ${period} ${unit} is neither monthly nor yearly`);
+  if (!(amount && amount > 0)) problems.push('no amount on the latest invoice');
+  if (!startIso) problems.push('no start date');
+  const existing: { found: boolean; user_id?: string; error?: string } = email ? await pwCustomerByEmail(email) : { found: false };
+  // Without a sure answer, adding could create a second customer for someone ProfitWell already has
+  if (existing.error) problems.push(existing.error);
+  return {
+    id, email, plan: name, interval, currency: String(invoice?.currency || '').toLowerCase(),
+    value: amount ? Math.round(amount * 100) : null, start: startIso, existing, problems,
+  };
+}
+
+async function handleProfitwellAirwallex(body: any, origin: string | null) {
+  if (!airwallexConfigured() || !profitwellConfigured()) return json({ error: 'NOT_CONFIGURED', message: 'Airwallex and ProfitWell must both be set up in the relay secrets.' }, 500, origin);
+  const ids = body.ids;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 5 || !ids.every((i: unknown) => typeof i === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(i))) {
+    return json({ error: 'BAD_REQUEST', message: 'ids must list 1 to 5 Airwallex subscription ids' }, 400, origin);
+  }
+  const results = [];
+  for (const id of ids) {
+    try {
+      const row = await profitwellRow(id);
+      if (body.kind === 'profitwell_preview') { results.push(row); continue; }
+      if (row.problems.length) { results.push({ ...row, result: 'skipped' }); continue; }
+      const payload: Record<string, unknown> = {
+        subscription_alias: `airwallex_${id}`, email: row.email, plan_id: row.plan, plan_interval: row.interval,
+        plan_currency: row.currency, status: 'active', value: row.value, effective_date: Math.floor(Date.parse(row.start!) / 1000),
+      };
+      if (row.existing.found) payload.user_id = row.existing.user_id; else payload.user_alias = row.email;
+      // One call at a time: ProfitWell asks to wait for each answer before adding another subscription to a user
+      const r = await fetch(`${PROFITWELL_API}/subscriptions/`, { method: 'POST', headers: pwHeaders(), body: JSON.stringify(payload) });
+      results.push(r.ok ? { ...row, result: 'added' } : { ...row, result: 'error', error: `ProfitWell, create subscription: ${await errorMessage(r, 'ProfitWell')} (HTTP ${r.status})` });
+    } catch (e) {
+      results.push({ id, result: 'error', error: (e as Error).message || 'could not be reached', problems: [] });
+    }
+  }
+  console.log(`ProfitWell Airwallex ${body.kind}: ${results.map((r: any) => r.result || (r.problems?.length ? 'problem' : 'ok')).join(', ')}`);
+  return json({ results }, 200, origin);
+}
+
 // --- Routing -----------------------------------------------------------------------------------------------------
 
 const ROUTES: Record<string, number> = { '/v1/chat': MAX_BODY_BYTES, '/v1/statement': STATEMENT_MAX_BYTES, '/v1/profitwell': 4096, '/v1/balances': 1024, '/v1/subscriptions': 4096 };
@@ -1035,7 +1153,14 @@ export async function handle(req: Request): Promise<Response> {
   if (path === '/v1/statement') return handleStatement(body, origin);
   if (path === '/v1/profitwell') return handleProfitwell(body, origin);
   if (path === '/v1/balances') return handleBalances(origin);
-  if (path === '/v1/subscriptions') return handleSubscriptions(body, origin);
+  if (path === '/v1/subscriptions') {
+    // TEMPORARY (remove with the ProfitWell button in Settings): reads, then writes to ProfitWell
+    if (body.kind === 'profitwell_preview' || body.kind === 'profitwell_add') {
+      if (!(await isReadWrite(req))) return json({ error: 'UNAUTHORIZED', message: 'This needs the read-write database token.' }, 401, origin);
+      return handleProfitwellAirwallex(body, origin);
+    }
+    return handleSubscriptions(body, origin);
+  }
 
   const provider = providerOf(body);
   const refused = checkModel(provider, body.model, origin);

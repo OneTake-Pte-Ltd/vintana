@@ -173,3 +173,25 @@ export function cashSourceText(position) {
   }
   return parts.join(' · ');
 }
+
+// Bank months: months in which every account has a statement covering the whole month. Their flows come from the
+// bank (Cash Flow, Revenue).
+export function bankMonths(months, accounts, imports) {
+  const covers = (i, m) => i.period_start <= `${m}-01` && i.period_end >= monthEnd(m);
+  return new Set(months.filter(m => accounts.length && accounts.every(a => imports.some(i => i.account_id === a.id && covers(i, m)))));
+}
+
+// Money received from customers in each bank month among `months`, in reporting cents: { month: cents }
+export async function revenueReceived(months) {
+  const [accounts, imports] = await Promise.all([
+    loadAccounts(),
+    query('SELECT account_id, period_start, period_end FROM statement_imports').catch(() => []),
+  ]);
+  const covered = [...bankMonths(months, accounts, imports)];
+  if (!covered.length) return {};
+  const rows = await query(`SELECT month, COALESCE(SUM(amount_reporting), 0) AS total FROM bank_transactions
+    WHERE kind = 'revenue' AND month IN (${covered.map(() => '?').join(',')}) GROUP BY month`, covered);
+  const out = Object.fromEntries(covered.map(m => [m, 0]));
+  rows.forEach(r => { out[r.month] = r.total; });
+  return out;
+}

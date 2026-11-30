@@ -248,6 +248,20 @@ export async function diagnosePlatform(platform) {
   return relayCall(settings?.assistant_relay_url, { platform, kind: 'diagnose' });
 }
 
+// TEMPORARY (remove with the relay's profitwell_preview/profitwell_add and the Settings button): Airwallex has no
+// ProfitWell integration, so its subscriptions are added to ProfitWell once, keyed by the customer's email.
+// kind: 'profitwell_preview' (reads only) or 'profitwell_add'. Returns one row per subscription.
+export async function airwallexToProfitwell(kind) {
+  const settings = await getSettings();
+  const ids = (await query("SELECT ext_id FROM sub_subscriptions WHERE platform = 'airwallex' ORDER BY ext_id")).map(r => r.ext_id);
+  const out = [];
+  for (let i = 0; i < ids.length; i += 5) {
+    const { results = [] } = await relayCall(settings?.assistant_relay_url, { platform: 'airwallex', kind, ids: ids.slice(i, i + 5) });
+    out.push(...results);
+  }
+  return out;
+}
+
 // --- Churn rates per scenario ----------------------------------------------------------------------------------
 
 // { platform: { monthly, quarterly, yearly } } in %: the scenario's own rates over the base scenario's, over the
