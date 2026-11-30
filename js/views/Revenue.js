@@ -1,9 +1,11 @@
 // Revenue: MRR per product line from ProfitWell, grouped by family, and the planned growth that projects it forward.
 // Past months are read-only (ProfitWell is the source of truth); each line's growth rate is set per scenario.
-import { formatCents, monthLabel } from '../utils.js';
+import { formatCents, monthLabel, nextMonth } from '../utils.js';
 import { donutConfig } from '../miniCharts.js';
 import { loadMrrSeries, saveGrowthRates, mrrChartDatasets } from '../profitwell.js';
 import { recomputeComputedExpenses } from '../budget.js';
+import { revenueReceived, monthEnd } from '../bank.js';
+import { loadSubscriptionCash } from '../subscriptions.js';
 
 const COLORS = ['#6366f1', '#f59e0b', '#10b981', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6', '#f97316'];
 
@@ -15,8 +17,11 @@ export default {
     const dateRange = inject('dateRange');
     const toast = inject('toast');
     const mrrVersion = inject('mrrVersion', ref(0));
+    const settings = inject('settings');
 
     const series = ref(null);
+    const received = ref({});     // money received from customers, bank months: { month: cents }
+    const settlements = ref(null); // expected settlements after the last closed month: { firstMonth, byMonth }
     const loading = ref(true);
     const bulkRate = ref('');
 
@@ -26,8 +31,17 @@ export default {
       const dr = dateRange.value;
       if (!scenarioId.value || !dr?.start || !dr?.end) return;
       try {
-        const s = await loadMrrSeries(scenarioId.value, dr.start, dr.end);
-        if (run === loadSeq) series.value = s;
+        const months = [];
+        for (let m = dr.start; m <= dr.end; m = nextMonth(m)) months.push(m);
+        const [s, rec, cash] = await Promise.all([
+          loadMrrSeries(scenarioId.value, dr.start, dr.end),
+          revenueReceived(months).catch(() => ({})),
+          loadSubscriptionCash(scenarioId.value, monthEnd(dr.end), settings.value).catch(() => null),
+        ]);
+        if (run !== loadSeq) return;
+        series.value = s;
+        received.value = rec;
+        settlements.value = cash?.synced ? { firstMonth: cash.firstDay.slice(0, 7), byMonth: cash.byMonth } : null;
       } catch (e) {
         toast('Failed to load revenue: ' + e.message, 'error');
       } finally { if (run === loadSeq) loading.value = false; }
@@ -73,16 +87,32 @@ export default {
       return donutConfig(live.map(x => x.name), live.map(x => x.value), live.map(x => x.color));
     });
 
+    // MRR, plus what actually reaches the bank: money received in bank months (solid green) and the settlements
+    // expected after the last closed month (dashed green). Both are after platform fees.
     const chartData = computed(() => {
       const s = series.value;
-      if (!s || !visibleLines.value.length) return null;
-      return { labels: s.months.map(monthLabel), datasets: mrrChartDatasets(s) };
+      if (!s) return null;
+      const rec = received.value, set = settlements.value;
+      const receivedData = s.months.map(m => (m in rec ? rec[m] / 100 : null));
+      const settledData = s.months.map(m => (set && m >= set.firstMonth && !(m in rec) ? (set.byMonth[m]?.total || 0) / 100 : null));
+      if (!visibleLines.value.length && !receivedData.some(v => v !== null) && !settledData.some(v => v !== null)) return null;
+      const datasets = visibleLines.value.length ? mrrChartDatasets(s) : [];
+      if (receivedData.some(v => v !== null)) {
+        datasets.push({ label: 'Revenue received', data: receivedData, borderColor: '#10b981', backgroundColor: '#10b981',
+          fill: false, tension: 0.3, cubicInterpolationMode: 'monotone', pointRadius: 2, borderWidth: 2, spanGaps: false });
+      }
+      if (settledData.some(v => v !== null)) {
+        datasets.push({ label: 'Expected settlements', data: settledData, borderColor: '#10b981', backgroundColor: '#10b981',
+          borderDash: [6, 4], fill: false, tension: 0.3, cubicInterpolationMode: 'monotone', pointRadius: 2, borderWidth: 2, spanGaps: false });
+      }
+      return { labels: s.months.map(monthLabel), datasets };
     });
     const chartOptions = {
       plugins: {
         legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8, padding: 16 } },
-        tooltip: { callbacks: { label: c => `${c.dataset.label}: ${formatCents(Math.round(c.parsed.y * 100))}` } },
+        tooltip: { filter: i => i.raw !== null, callbacks: { label: c => `${c.dataset.label}: ${formatCents(Math.round(c.parsed.y * 100))}` } },
       },
+      interaction: { mode: 'index', intersect: false },
       scales: { y: { beginAtZero: true, ticks: { callback: v => formatCents(v * 100) }, grid: { color: '#f1f5f9' } }, x: { grid: { display: false } } },
     };
 
@@ -137,7 +167,8 @@ export default {
         </div>
 
         <div v-if="chartData" class="bg-white rounded-xl border border-gray-200 p-5">
-          <chart-wrapper type="line" :data="chartData" :options="chartOptions" height="280px" />
+          <p class="text-xs text-gray-400 mb-3">Revenue received: money from customers in the bank statements of each closed month. Expected settlements: what Paddle, Hotmart and Airwallex should pay in each later month. Both are after platform fees, unlike MRR.</p>
+          <chart-wrapper type="line" :data="chartData" :options="chartOptions" height="300px" />
         </div>
 
         <div v-if="!visibleLines.length" class="bg-white rounded-xl border border-gray-200 p-8 text-center text-gray-500 text-sm">

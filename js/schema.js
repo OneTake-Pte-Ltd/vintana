@@ -297,7 +297,6 @@ const DDL = [
   // interval_unit: 'month' | 'year' | 'week' | 'day' as the platform gives it; dates are YYYY-MM-DD.
   // ends_on: a scheduled cancellation. amount_key: what the amount was read from (Paddle: the subscription's
   // updated_at; Airwallex: its latest invoice), so it is fetched again only when that changes.
-  // remaining_cycles: charges left for subscriptions sold for a fixed number of cycles (Airwallex), else null.
   `CREATE TABLE IF NOT EXISTS sub_subscriptions (
     platform        TEXT NOT NULL,
     ext_id          TEXT NOT NULL,
@@ -311,7 +310,6 @@ const DDL = [
     ends_on         TEXT,
     updated_at      TEXT,
     amount_key      TEXT,
-    remaining_cycles INTEGER,
     PRIMARY KEY (platform, ext_id)
   )`,
 
@@ -409,7 +407,6 @@ const ADDED_COLUMNS = {
   },
   sub_subscriptions: {
     amount_key: 'TEXT',
-    remaining_cycles: 'INTEGER',
   },
 };
 

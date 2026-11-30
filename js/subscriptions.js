@@ -109,11 +109,10 @@ async function syncSubscriptionList(relayUrl, platform) {
   for (const s of rows) {
     stmts.push({
       sql: `INSERT OR REPLACE INTO sub_subscriptions (platform, ext_id, status, plan, currency, amount, interval_unit, interval_count,
-            next_charge_on, ends_on, updated_at, amount_key, remaining_cycles) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            next_charge_on, ends_on, updated_at, amount_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [platform, s.id, s.status || null, s.plan || null, s.currency.toUpperCase(), s.amountCents,
         String(s.interval?.unit || 'month').toLowerCase(), Math.max(1, Math.round(s.interval?.count || 1)),
-        day(s.next_charge_at), day(s.ends_at), s.updated_at || null, s.amount_key || null,
-        Number.isFinite(s.remaining_cycles) ? s.remaining_cycles : null],
+        day(s.next_charge_at), day(s.ends_at), s.updated_at || null, s.amount_key || null],
     });
   }
   await inChunks(stmts);
@@ -122,7 +121,7 @@ async function syncSubscriptionList(relayUrl, platform) {
   // where it stopped), paced on a first sync to stay under the platform's rate limit. Not for subscriptions that
   // won't be charged again.
   if (separate) {
-    const renews = s => day(s.next_charge_at) && !(s.ends_at && day(s.ends_at) <= day(s.next_charge_at)) && s.remaining_cycles !== 0;
+    const renews = s => day(s.next_charge_at) && !(s.ends_at && day(s.ends_at) <= day(s.next_charge_at));
     const byKey = new Map();
     rows.filter(s => s.amountCents === null && renews(s) && separate(s)).forEach(s => {
       const k = separate(s);
@@ -141,16 +140,13 @@ async function syncSubscriptionList(relayUrl, platform) {
 
   // What was received and why some of it isn't projected, shown in Settings
   const [c] = await query(`SELECT
-      SUM(CASE WHEN next_charge_on IS NULL AND ends_on IS NOT NULL THEN 1 ELSE 0 END) AS cancelling,
-      SUM(CASE WHEN next_charge_on IS NOT NULL AND ends_on IS NOT NULL AND ends_on <= next_charge_on THEN 1 ELSE 0 END) AS ending,
-      SUM(CASE WHEN remaining_cycles = 0 AND NOT (ends_on IS NOT NULL AND (next_charge_on IS NULL OR ends_on <= next_charge_on)) THEN 1 ELSE 0 END) AS last_cycle,
+      SUM(CASE WHEN ends_on IS NOT NULL AND (next_charge_on IS NULL OR ends_on <= next_charge_on) THEN 1 ELSE 0 END) AS ending,
       SUM(CASE WHEN next_charge_on IS NULL AND ends_on IS NULL THEN 1 ELSE 0 END) AS no_date,
-      SUM(CASE WHEN next_charge_on IS NOT NULL AND (ends_on IS NULL OR ends_on > next_charge_on) AND (remaining_cycles IS NULL OR remaining_cycles > 0)
+      SUM(CASE WHEN next_charge_on IS NOT NULL AND (ends_on IS NULL OR ends_on > next_charge_on)
                AND (amount IS NULL OR amount <= 0 OR currency = '') THEN 1 ELSE 0 END) AS no_amount
     FROM sub_subscriptions WHERE platform = ?`, [platform]);
   const skipped = {
-    'end before their next charge (cancellation scheduled)': (c?.cancelling || 0) + (c?.ending || 0),
-    'are in their last billing cycle': c?.last_cycle || 0,
+    'end before their next charge (cancellation scheduled)': c?.ending || 0,
     'have no next charge date': c?.no_date || 0,
     'have no known amount yet': c?.no_amount || 0,
   };
@@ -246,24 +242,21 @@ export async function cacheSummary() {
   return out;
 }
 
-// What each platform's API returns, described without values (relay "diagnose"), to fix a sync that keeps nothing
+// What each platform's API returns, described without values (relay "diagnose"), for when a platform changes its API
 export async function diagnosePlatform(platform) {
   const settings = await getSettings();
   return relayCall(settings?.assistant_relay_url, { platform, kind: 'diagnose' });
 }
 
-// TEMPORARY (remove with the relay's remove_end_dates and the Settings button): Airwallex subscriptions sold before
-// the try-onetake checkout fix are set to end after their first period. These list and clear those end dates.
-export async function endingAirwallexSubscriptions() {
-  return query(`SELECT ext_id, ends_on, remaining_cycles FROM sub_subscriptions
-    WHERE platform = 'airwallex' AND (ends_on IS NOT NULL OR remaining_cycles IS NOT NULL) ORDER BY ends_on`).catch(() => []);
-}
-// Returns [{ id, result: 'fixed' | 'unchanged' | 'still ending' | 'error', error?, before?, after? }]
-export async function removeAirwallexEndDates(ids) {
+// TEMPORARY (remove with the relay's profitwell_preview/profitwell_add and the Settings button): Airwallex has no
+// ProfitWell integration, so its subscriptions are added to ProfitWell once, keyed by the customer's email.
+// kind: 'profitwell_preview' (reads only) or 'profitwell_add'. Returns one row per subscription.
+export async function airwallexToProfitwell(kind) {
   const settings = await getSettings();
+  const ids = (await query("SELECT ext_id FROM sub_subscriptions WHERE platform = 'airwallex' ORDER BY ext_id")).map(r => r.ext_id);
   const out = [];
-  for (let i = 0; i < ids.length; i += 25) {
-    const { results = [] } = await relayCall(settings?.assistant_relay_url, { platform: 'airwallex', kind: 'remove_end_dates', ids: ids.slice(i, i + 25) });
+  for (let i = 0; i < ids.length; i += 5) {
+    const { results = [] } = await relayCall(settings?.assistant_relay_url, { platform: 'airwallex', kind, ids: ids.slice(i, i + 5) });
     out.push(...results);
   }
   return out;
