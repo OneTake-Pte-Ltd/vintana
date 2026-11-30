@@ -157,6 +157,14 @@ async function sha256Hex(text: string): Promise<string> {
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+// True when the caller holds the read-write database token (not the read-only one)
+async function isReadWrite(req: Request): Promise<boolean> {
+  const auth = req.headers.get('authorization') || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const rw = (process.env.DB_TOKEN_RW_SHA256 || '').trim().toLowerCase();
+  return !!token && /^[0-9a-f]{64}$/.test(rw) && timingSafeEqual(rw, await sha256Hex(token));
+}
+
 async function isAuthorised(req: Request): Promise<boolean> {
   const auth = req.headers.get('authorization') || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
@@ -709,6 +717,8 @@ const AIRWALLEX_CALLS = {
   price: 'Airwallex, Billing price (needs Billing > Prices: read)',
   charges: 'Airwallex, list Billing invoices (needs Billing > Invoices: read)',
   invoice: 'Airwallex, latest invoice of a subscription (needs Billing > Invoices: read)',
+  subscription: 'Airwallex, read a Billing subscription (needs Billing > Subscriptions: read)',
+  update: 'Airwallex, update a Billing subscription (needs Billing > Subscriptions: write)',
 };
 // `who` names the platform and the call, so an error says which call failed (and which permission it needs)
 async function getJson(url: string, headers: Record<string, string>, who: string) {
@@ -786,7 +796,8 @@ async function hotmartHeaders() {
 }
 
 async function hotmartSubscriptions(cursor: string | null) {
-  const q = new URLSearchParams({ status: 'ACTIVE', max_results: '500' });
+  // Without a subscription date range, Hotmart only lists recent subscriptions: ask for every one since 2010
+  const q = new URLSearchParams({ status: 'ACTIVE', max_results: '500', accession_date: String(Date.UTC(2010, 0, 1)), end_accession_date: String(Date.now()) });
   if (cursor) q.set('page_token', cursor);
   const data = await getJson(`${HOTMART_URL}/subscriptions?${q}`, await hotmartHeaders(), HOTMART_CALLS.subscriptions);
   const items = (data?.items || []).map((s: any) => ({
@@ -1029,6 +1040,50 @@ async function handleSubscriptions(body: any, origin: string | null) {
   }
 }
 
+// --- TEMPORARY: remove the end date of Airwallex subscriptions ---------------------------------------------------
+// The try-onetake checkout sent subscription_data.duration = one billing cycle, which Airwallex reads as the length of
+// the subscription: every subscription sold until the fix ends after its first period. This clears that end, for
+// the subscriptions the app lists, one by one: it reads each one, changes it only if it is set to end, then reads it
+// again to check. Needs the read-write database token and, on the Airwallex key, Billing > Subscriptions: write
+// (remove that permission afterwards). Remove this section, its route and the Settings button once done.
+const endsOf = (s: any) => ({
+  cancel_at_period_end: s?.cancel_at_period_end ?? null,
+  ends_at: isoOrNull(s?.cancel_at) || isoOrNull(s?.ends_at),
+  total_billing_cycles: num(s?.total_billing_cycles),
+  remaining_billing_cycles: num(s?.remaining_billing_cycles),
+});
+const isEnding = (e: any) => e.cancel_at_period_end === true || !!e.ends_at || (e.total_billing_cycles ?? 0) > 0;
+
+async function handleRemoveEndDates(body: any, origin: string | null) {
+  if (!airwallexConfigured()) return json({ error: 'NOT_CONFIGURED' }, 500, origin);
+  const ids = body.ids;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 25 || !ids.every((i: unknown) => typeof i === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(i))) {
+    return json({ error: 'BAD_REQUEST', message: 'ids must list 1 to 25 Airwallex subscription ids' }, 400, origin);
+  }
+  const results = [];
+  for (const id of ids) {
+    const url = `${AIRWALLEX_URL}/api/v1/billing/subscriptions/${encodeURIComponent(id)}`;
+    try {
+      const headers = await airwallexHeaders();
+      const before = endsOf(await getJson(url, headers, AIRWALLEX_CALLS.subscription));
+      if (!isEnding(before)) { results.push({ id, result: 'unchanged', before }); continue; }
+      const r = await fetch(`${url}/update`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        // Field names of the API version this account runs (it still returns cancel_at and total_billing_cycles)
+        body: JSON.stringify({ request_id: crypto.randomUUID(), cancel_at_period_end: false, total_billing_cycles: null }),
+      });
+      if (!r.ok) { results.push({ id, result: 'error', before, error: `${AIRWALLEX_CALLS.update}: ${await errorMessage(r, 'Airwallex')} (HTTP ${r.status})` }); continue; }
+      const after = endsOf(await getJson(url, headers, AIRWALLEX_CALLS.subscription));
+      results.push({ id, result: isEnding(after) ? 'still ending' : 'fixed', before, after });
+    } catch (e) {
+      results.push({ id, result: 'error', error: (e as Error).message || 'Airwallex could not be reached.' });
+    }
+  }
+  console.log(`Remove end dates: ${results.map(r => r.result).join(', ')}`); // results only, no ids
+  return json({ results }, 200, origin);
+}
+
 // --- Routing -----------------------------------------------------------------------------------------------------
 
 const ROUTES: Record<string, number> = { '/v1/chat': MAX_BODY_BYTES, '/v1/statement': STATEMENT_MAX_BYTES, '/v1/profitwell': 4096, '/v1/balances': 1024, '/v1/subscriptions': 4096 };
@@ -1080,7 +1135,14 @@ export async function handle(req: Request): Promise<Response> {
   if (path === '/v1/statement') return handleStatement(body, origin);
   if (path === '/v1/profitwell') return handleProfitwell(body, origin);
   if (path === '/v1/balances') return handleBalances(origin);
-  if (path === '/v1/subscriptions') return handleSubscriptions(body, origin);
+  if (path === '/v1/subscriptions') {
+    // TEMPORARY (remove with the button in Settings): the only call that changes data on a platform
+    if (body.kind === 'remove_end_dates') {
+      if (!(await isReadWrite(req))) return json({ error: 'UNAUTHORIZED', message: 'Removing end dates needs the read-write database token.' }, 401, origin);
+      return handleRemoveEndDates(body, origin);
+    }
+    return handleSubscriptions(body, origin);
+  }
 
   const provider = providerOf(body);
   const refused = checkModel(provider, body.model, origin);

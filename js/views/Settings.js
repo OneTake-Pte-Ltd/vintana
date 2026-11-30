@@ -1,7 +1,7 @@
 import { clearCredentials, getCredentials, query, execute, batch } from '../db.js';
 import { CURRENCIES, monthLabelFull, currentMonth, prevMonth } from '../utils.js';
 import { PLATFORMS, PLATFORM_LABELS, payoutSettings, describeWindow, localToday } from '../payouts.js';
-import { syncSubscriptions, syncState, cacheSummary, diagnosePlatform } from '../subscriptions.js';
+import { syncSubscriptions, syncState, cacheSummary, diagnosePlatform, endingAirwallexSubscriptions, removeAirwallexEndDates } from '../subscriptions.js';
 import { loadCategoryLookups, categoryOptions } from '../expenses.js';
 import { PROVIDERS, DEFAULT_MODEL, DEFAULT_RELAY_URL, sha256Hex, fetchModels, relayHealth } from '../assistant.js';
 import { getSettings, updateSettings, resetAllData } from '../schema.js';
@@ -457,6 +457,7 @@ export default {
     const platformSyncing = ref(false);
     const loadPlatforms = async () => {
       platformCounts.value = await cacheSummary().catch(() => ({}));
+      awxEnding.value = await endingAirwallexSubscriptions();
       try {
         const base = (settings.value?.assistant_relay_url || DEFAULT_RELAY_URL).replace(/\/+$/, '');
         const h = await (await fetch(base + '/health')).json();
@@ -493,6 +494,27 @@ export default {
     const copyDiagnosis = async p => {
       try { await navigator.clipboard.writeText(diagnosis.value[p].text); toast('Copied', 'success'); }
       catch { toast('Copy failed; select the text and copy it by hand', 'error'); }
+    };
+    // TEMPORARY: clear the end date of the Airwallex subscriptions sold with a one-cycle duration (remove next PR)
+    const awxEnding = ref([]);
+    const awxFixing = ref(false);
+    const awxResults = ref(null); // { fixed, unchanged, still, errors: [message] }
+    const removeEndDates = async () => {
+      const list = awxEnding.value;
+      if (!list.length) return;
+      if (!confirm(`Remove the end date of ${list.length} Airwallex subscription${list.length === 1 ? '' : 's'}? They will then renew until the customer cancels.`)) return;
+      awxFixing.value = true;
+      try {
+        const results = await removeAirwallexEndDates(list.map(s => s.ext_id));
+        const by = r => results.filter(x => x.result === r).length;
+        awxResults.value = { fixed: by('fixed'), unchanged: by('unchanged'), still: by('still ending'),
+          errors: [...new Set(results.filter(x => x.result === 'error').map(x => x.error))] };
+        await syncPlatforms();
+      } catch (e) {
+        awxResults.value = { fixed: 0, unchanged: 0, still: 0, errors: [e.message] };
+      } finally {
+        awxFixing.value = false;
+      }
     };
     const skippedText = st => Object.entries(st?.skipped || {}).map(([why, n]) => `${n} ${why}`).join('; ');
     const fmtDay = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
@@ -709,7 +731,7 @@ export default {
       liveRows, liveConfigured, liveError, liveRefreshing, refreshLive, liveLastFetch, liveOptions, liveDisplay, LIVE_SOURCES, showTokenHash, copyTokenHash,
       expCategories, subcategories, subUsage, newSub, expCategoryOptions, subsOf, closeWarning,
       PLATFORMS, PLATFORM_LABELS, platformForm, platformHealth, platformCounts, platformState, platformSyncing, syncPlatforms, windowHelp,
-      diagnosis, diagnose, copyDiagnosis, skippedText,
+      diagnosis, diagnose, copyDiagnosis, skippedText, awxEnding, awxFixing, awxResults, removeEndDates,
       addSubcategory, updateSubcategory, deleteSubcategory,
     };
   },
@@ -797,6 +819,18 @@ export default {
             </div>
             <button @click="syncPlatforms" :disabled="platformSyncing" class="px-3 py-1.5 text-xs rounded-md bg-white border border-gray-200 hover:bg-gray-100 disabled:opacity-50">{{ platformSyncing ? 'Syncing... (the first sync can take a few minutes)' : 'Sync now' }}</button>
           </div>
+          <!-- TEMPORARY: remove with the next PR -->
+          <div v-if="awxEnding.length || awxResults" class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-3 text-sm text-amber-900 mb-6">
+            <template v-if="awxEnding.length">
+              <p class="font-medium">{{ awxEnding.length }} Airwallex subscription{{ awxEnding.length === 1 ? ' is' : 's are' }} set to end after {{ awxEnding.length === 1 ? 'its' : 'their' }} first period.</p>
+              <p class="text-xs mt-1">The checkout set their length to one billing cycle. Removing the end date lets them renew until the customer cancels. This needs the read-write database token, and Billing &gt; Subscriptions: write on the relay's Airwallex key (remove that permission afterwards).</p>
+              <button type="button" @click="removeEndDates" :disabled="awxFixing" class="mt-2 px-3 py-1.5 text-xs rounded-md bg-white border border-amber-300 hover:bg-amber-100 disabled:opacity-50">{{ awxFixing ? 'Removing the end dates...' : 'Remove their end dates' }}</button>
+            </template>
+            <p v-if="awxResults" class="text-xs mt-2">
+              Last run: {{ awxResults.fixed }} fixed<template v-if="awxResults.unchanged">, {{ awxResults.unchanged }} already renewing</template><template v-if="awxResults.still">, {{ awxResults.still }} still set to end after the change (tell Claude: Airwallex may need other fields)</template><template v-if="awxResults.errors.length">. Errors: {{ awxResults.errors.join(' · ') }}</template>.
+            </p>
+          </div>
+
           <p v-if="platformHealth && PLATFORMS.some(p => !platformHealth[p])" class="text-xs text-gray-500 mb-6">
             To set up a platform, add its keys to the relay secrets in the Bunny dashboard: <code>PADDLE_API_KEY</code> (Paddle);
             <code>HOTMART_CLIENT_ID</code>, <code>HOTMART_CLIENT_SECRET</code> and <code>HOTMART_BASIC</code> (Hotmart);

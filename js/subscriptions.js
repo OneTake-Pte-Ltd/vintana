@@ -252,6 +252,23 @@ export async function diagnosePlatform(platform) {
   return relayCall(settings?.assistant_relay_url, { platform, kind: 'diagnose' });
 }
 
+// TEMPORARY (remove with the relay's remove_end_dates and the Settings button): Airwallex subscriptions sold before
+// the try-onetake checkout fix are set to end after their first period. These list and clear those end dates.
+export async function endingAirwallexSubscriptions() {
+  return query(`SELECT ext_id, ends_on, remaining_cycles FROM sub_subscriptions
+    WHERE platform = 'airwallex' AND (ends_on IS NOT NULL OR remaining_cycles IS NOT NULL) ORDER BY ends_on`).catch(() => []);
+}
+// Returns [{ id, result: 'fixed' | 'unchanged' | 'still ending' | 'error', error?, before?, after? }]
+export async function removeAirwallexEndDates(ids) {
+  const settings = await getSettings();
+  const out = [];
+  for (let i = 0; i < ids.length; i += 25) {
+    const { results = [] } = await relayCall(settings?.assistant_relay_url, { platform: 'airwallex', kind: 'remove_end_dates', ids: ids.slice(i, i + 25) });
+    out.push(...results);
+  }
+  return out;
+}
+
 // --- Churn rates per scenario ----------------------------------------------------------------------------------
 
 // { platform: { monthly, quarterly, yearly } } in %: the scenario's own rates over the base scenario's, over the
