@@ -15,11 +15,12 @@ export default {
     const items = [
       { icon: 'layout-dashboard', label: 'Dashboard', path: '/' },
       { icon: 'receipt', label: 'Expenses', path: '/expenses' },
-      { icon: 'calendar-clock', label: 'Upcoming Charges', path: '/upcoming' },
+      { icon: 'calendar-clock', label: 'Cash Calendar', path: '/calendar' },
       { icon: 'trending-up', label: 'Revenue', path: '/revenue' },
       { icon: 'users', label: 'Payroll', path: '/payroll' },
       { icon: 'file-spreadsheet', label: 'P&L', path: '/pnl' },
       { icon: 'wallet', label: 'Cash Flow', path: '/cashflow' },
+      { icon: 'piggy-bank', label: 'Funding', path: '/funding' },
       { icon: 'landmark', label: 'Bank Statements', path: '/statements' },
       { icon: 'git-branch', label: 'Scenarios', path: '/scenarios' },
       { icon: 'settings', label: 'Settings', path: '/settings' },

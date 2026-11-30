@@ -534,7 +534,7 @@ export async function findDiscrepancies(importId, settings) {
           const day = Number(s.first_date.slice(8, 10));
           out.push({ type: 'mismatch', severity: 'info', itemId: it.id,
             title: `${it.name} charged on the ${ordinalDay(day)}, renewal day is the ${ordinalDay(it.renewal_day)}`,
-            detail: `The ${monthLabelFull(m)} charge came on ${longDate(s.first_date)}, ${Math.abs(off)} days ${off > 0 ? 'later' : 'earlier'} than expected. If the billing date has changed, update the renewal day so Upcoming Charges show the right date.`,
+            detail: `The ${monthLabelFull(m)} charge came on ${longDate(s.first_date)}, ${Math.abs(off)} days ${off > 0 ? 'later' : 'earlier'} than expected. If the billing date has changed, update the renewal day so the Cash Calendar shows the right date.`,
             fixes: [{ label: `Set the renewal day to the ${ordinalDay(day)}`, action: 'set_renewal_day', args: { itemId: it.id, day } }] });
         }
       }
@@ -552,7 +552,7 @@ export async function findDiscrepancies(importId, settings) {
           const median = amounts[Math.floor(amounts.length / 2)];
           out.push({ type: 'mismatch', severity: 'info', itemId: it.id,
             title: `${it.name} billed in steps of about ${rmoney(median)}, threshold is ${rmoney(it.billing_threshold)}`,
-            detail: `In ${monthLabelFull(m)} it was billed ${amounts.length} time${amounts.length !== 1 ? 's' : ''}: ${amounts.map(rmoney).join(', ')}. If the provider changed its billing threshold, update it so Upcoming Charges estimate the right amounts and dates.`,
+            detail: `In ${monthLabelFull(m)} it was billed ${amounts.length} time${amounts.length !== 1 ? 's' : ''}: ${amounts.map(rmoney).join(', ')}. If the provider changed its billing threshold, update it so the Cash Calendar estimates the right amounts and dates.`,
             fixes: [{ label: `Set the threshold to ${rmoney(median)}`, action: 'set_threshold', args: { itemId: it.id, amount: median } }] });
         }
       }
@@ -602,7 +602,7 @@ export async function findDiscrepancies(importId, settings) {
     }
   }
 
-  // 6. Actuals Through is behind the months every account now covers
+  // 6. "Last closed month of Actuals" is behind the months every account now covers
   if (fullMonths.length) {
     const latestFull = fullMonths[fullMonths.length - 1];
     const allCovered = await Promise.all(accounts.map(async a => {
@@ -612,8 +612,8 @@ export async function findDiscrepancies(importId, settings) {
     const at = settings?.actuals_through;
     if (allCovered.every(Boolean) && (!at || at < latestFull) && latestFull < currentMonth()) {
       out.push({ type: 'suggestion', severity: 'info', title: `Every account now has a statement for ${monthLabelFull(latestFull)}`,
-        detail: `"Actuals through" is ${at ? monthLabelFull(at) : 'not set'}. Move it to ${monthLabelFull(latestFull)} so reports treat that month as actual.`,
-        fixes: [{ label: `Set actuals through ${monthLabelFull(latestFull)}`, action: 'set_actuals_through', args: { month: latestFull } }] });
+        detail: `"Last closed month of Actuals" is ${at ? monthLabelFull(at) : 'not set'}. Close ${monthLabelFull(latestFull)} so reports treat that month as actual and the forecast starts after it.`,
+        fixes: [{ label: `Close ${monthLabelFull(latestFull)}`, action: 'set_actuals_through', args: { month: latestFull } }] });
     } else if (!allCovered.every(Boolean) && accounts.length > 1) {
       const missing = accounts.filter((a, i) => !allCovered[i]).map(accountLabel);
       out.push({ type: 'missing', severity: 'info', title: `Total cash for ${monthLabelFull(latestFull)} is incomplete`,
@@ -651,7 +651,7 @@ async function weeklyDiscrepancies(it, m, s, { forecastAfter, longDate, rmoney }
     const first = off[0];
     out.push({ type: 'mismatch', severity: 'info', itemId: it.id,
       title: `${it.name} charged on ${weekday(first)}s, expected on ${weekday(expectedDates[0])}s`,
-      detail: `In ${monthLabelFull(m)} the weekly charges came on ${dates.map(longDate).join(', ')}. If the billing day has changed, move the weekly schedule so Upcoming Charges show the right dates.`,
+      detail: `In ${monthLabelFull(m)} the weekly charges came on ${dates.map(longDate).join(', ')}. If the billing day has changed, move the weekly schedule so the Cash Calendar shows the right dates.`,
       fixes: [{ label: `Charge weekly from ${longDate(first)}`, action: 'move_renewal', args: { itemId: it.id, month: first.slice(0, 7), day: Number(first.slice(8, 10)) } }] });
   }
 
@@ -716,7 +716,7 @@ export async function applyFix(fix) {
       return 'Salary updated';
     case 'set_actuals_through':
       await execute('UPDATE settings SET actuals_through = ? WHERE id = 1', [a.month]);
-      return 'Actuals through updated';
+      return 'Last closed month of Actuals updated';
     default:
       throw new Error('Unknown fix');
   }

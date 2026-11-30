@@ -1,5 +1,7 @@
 import { clearCredentials, getCredentials, query, execute, batch } from '../db.js';
-import { CURRENCIES, monthLabelFull } from '../utils.js';
+import { CURRENCIES, monthLabelFull, currentMonth, prevMonth } from '../utils.js';
+import { PLATFORMS, PLATFORM_LABELS, payoutSettings, describeWindow, localToday } from '../payouts.js';
+import { syncSubscriptions, syncState, cacheSummary } from '../subscriptions.js';
 import { loadCategoryLookups, categoryOptions } from '../expenses.js';
 import { PROVIDERS, DEFAULT_MODEL, DEFAULT_RELAY_URL, sha256Hex, fetchModels, relayHealth } from '../assistant.js';
 import { getSettings, updateSettings, resetAllData } from '../schema.js';
@@ -68,6 +70,7 @@ export default {
   setup() {
     const { ref, computed, onMounted, onBeforeUnmount, inject, nextTick } = Vue;
     const router = VueRouter.useRouter();
+    const route = VueRouter.useRoute();
     const toast = inject('toast');
     const dateRange = inject('dateRange');
     const reloadAppSettings = inject('loadSettings');
@@ -103,8 +106,9 @@ export default {
           settings.value.assistant_openai_model ||= null;
           settings.value.company_context ||= '';
           settings.value.payroll_pay_day ??= null;
+          platformForm.value = payoutSettings(settings.value.payout_settings);
         }
-        await Promise.all([loadSubcategories(), loadBankAccounts(), loadProductsSummary(), loadLive()]);
+        await Promise.all([loadSubcategories(), loadBankAccounts(), loadProductsSummary(), loadLive(), loadPlatforms()]);
         const mapping = settings.value?.dept_mapping || {};
         const entries = Object.keys(mapping).length > 0
           ? Object.entries(mapping)
@@ -116,10 +120,16 @@ export default {
       } finally {
         loading.value = false;
       }
+      // ?section=company opens that section (links from the close reminder and the Cash Calendar)
+      const wanted = String(route.query.section || '');
+      if (wanted) {
+        await nextTick();
+        if (document.getElementById('settings-' + wanted)) toggleSection(wanted);
+      }
     });
 
     // --- Sections whose changes wait for Save: Company, Department mapping, Assistant ---
-    const SECTION_TITLES = { company: 'Company', mapping: 'Department mapping', assistant: 'Assistant' };
+    const SECTION_TITLES = { company: 'Company', mapping: 'Department mapping', assistant: 'Assistant', platforms: 'Subscription platforms' };
     const COMPANY_FIELDS = ['company_name', 'currency', 'fiscal_year_start', 'actuals_through', 'payroll_pay_day'];
     const ASSISTANT_FIELDS = ['company_context', 'assistant_provider', 'assistant_model', 'assistant_openai_model', 'assistant_relay_url'];
     const pick = (obj, keys) => Object.fromEntries(keys.map(k => [k, obj?.[k] ?? null]));
@@ -127,6 +137,7 @@ export default {
       company: () => JSON.stringify(pick(settings.value, COMPANY_FIELDS)),
       mapping: () => JSON.stringify(deptEntries.value.map(e => ({ dept: e.dept, cat: e.cat }))),
       assistant: () => JSON.stringify(pick(settings.value, ASSISTANT_FIELDS)),
+      platforms: () => JSON.stringify(platformForm.value),
     };
     const savedState = ref({}); // section id -> snapshot of what is in the database
     const markSaved = id => { savedState.value = { ...savedState.value, [id]: SNAPSHOTS[id]() }; };
@@ -138,6 +149,7 @@ export default {
       const before = savedValues(id);
       if (!before) return;
       if (id === 'mapping') deptEntries.value = before;
+      else if (id === 'platforms') platformForm.value = before;
       else Object.assign(settings.value, before);
     };
 
@@ -156,6 +168,11 @@ export default {
           deptEntries.value.forEach(e => { if (e.dept.trim()) mapping[e.dept.trim()] = e.cat; });
           await updateSettings({ dept_mapping: mapping });
           deptEntries.value = Object.entries(mapping).map(([dept, cat]) => ({ dept, cat }));
+        } else if (id === 'platforms') {
+          const clean = payoutSettings(platformForm.value);
+          await updateSettings({ payout_settings: clean });
+          settings.value.payout_settings = JSON.stringify(clean);
+          platformForm.value = clean;
         } else if (id === 'assistant') {
           const fields = {
             assistant_relay_url: (settings.value.assistant_relay_url || '').trim() || DEFAULT_RELAY_URL,
@@ -249,7 +266,8 @@ export default {
       return {
         company: [company.company_name, company.currency,
           `Fiscal year starts in ${months[(company.fiscal_year_start || 1) - 1]}`,
-          `Actuals through ${company.actuals_through ? monthLabelFull(company.actuals_through) : 'not set'}`].filter(Boolean).join(' · '),
+          `Last closed month: ${company.actuals_through ? monthLabelFull(company.actuals_through) : 'not set'}`].filter(Boolean).join(' · '),
+        platforms: platformsSummary.value,
         bank: bankAccounts.value.map(a => `${a.bank_name} (${a.currency})`).join(', '),
         subcategories: `${nSubs} sub-categor${nSubs === 1 ? 'y' : 'ies'} across ${expCategories.value.length} categories`,
         products: productsSummary.value,
@@ -276,7 +294,8 @@ export default {
           'expense_values', 'revenue_products', 'revenue_values', 'employees',
           'employee_overrides', 'scenario_employees', 'cash_actuals', 'funding_events',
           'bank_accounts', 'bank_balances', 'statement_imports', 'bank_transactions', 'fx_rates',
-          'product_families', 'product_lines', 'pw_plans', 'pw_mrr', 'line_growth', 'runway_history'];
+          'product_families', 'product_lines', 'pw_plans', 'pw_mrr', 'line_growth', 'runway_history',
+          'sub_subscriptions', 'sub_charges', 'sub_churn'];
         const dump = {};
         const rows = await Promise.all(tables.map(t => query(`SELECT * FROM ${t}`).catch(() => [])));
         tables.forEach((t, i) => { dump[t] = rows[i]; });
@@ -306,7 +325,7 @@ export default {
           const { batch, execute } = await import('../db.js');
           const { runMigrations } = await import('../schema.js');
           const tables = ['bank_transactions', 'statement_imports', 'bank_balances', 'bank_accounts', 'fx_rates', 'runway_history',
-            'line_growth', 'pw_mrr', 'pw_plans', 'product_lines', 'product_families',
+            'sub_subscriptions', 'sub_charges', 'sub_churn', 'line_growth', 'pw_mrr', 'pw_plans', 'product_lines', 'product_families',
             'funding_events', 'cash_actuals', 'scenario_employees',
             'employee_overrides', 'employees', 'revenue_values', 'revenue_products',
             'expense_values', 'expense_items', 'expense_subcategories', 'expense_categories', 'scenarios', 'settings'];
@@ -423,6 +442,66 @@ export default {
         flashSaved('bank');
       } catch (e) { toast('Save failed: ' + e.message, 'error'); }
     };
+    // --- "Last closed month of Actuals": after the 5th, last month should be closed ---
+    const closeWarning = computed(() => {
+      if (!settings.value || new Date().getDate() <= 5) return '';
+      const last = prevMonth(currentMonth());
+      const at = savedValues('company')?.actuals_through;
+      return at && at >= last ? '' : `${monthLabelFull(last)} is not closed yet: import its bank statements for every account, then set this to ${monthLabelFull(last)}.`;
+    });
+
+    // --- Subscription platforms: settlement rules and fees (saved with Save), sync status (subscriptions.js) ---
+    const platformForm = ref(payoutSettings(null));
+    const platformHealth = ref(null); // { paddle, hotmart, airwallex }: set up in the relay, null until known
+    const platformCounts = ref({});
+    const platformSyncing = ref(false);
+    const loadPlatforms = async () => {
+      platformCounts.value = await cacheSummary().catch(() => ({}));
+      try {
+        const base = (settings.value?.assistant_relay_url || DEFAULT_RELAY_URL).replace(/\/+$/, '');
+        const h = await (await fetch(base + '/health')).json();
+        platformHealth.value = h.subscriptions || { paddle: false, hotmart: false, airwallex: false };
+      } catch { platformHealth.value = null; }
+    };
+    const platformState = computed(() => syncState(settings.value).platforms || {});
+    const syncPlatforms = async () => {
+      platformSyncing.value = true;
+      try {
+        const result = await syncSubscriptions();
+        settings.value.subs_sync = (await getSettings())?.subs_sync ?? settings.value.subs_sync;
+        await loadPlatforms();
+        await reloadAppSettings();
+        const failed = Object.entries(result).filter(([, r]) => r.error).map(([p]) => PLATFORM_LABELS[p]);
+        toast(failed.length ? `Sync failed for ${failed.join(', ')}` : 'Subscriptions synced', failed.length ? 'error' : 'success');
+      } catch (e) {
+        toast('Sync failed: ' + e.message, 'error');
+      } finally {
+        platformSyncing.value = false;
+      }
+    };
+    const fmtDay = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    const fmtDayLong = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+    // "The Dec 23 settlement covers the sales charged from Nov 8 to Dec 7", from the values being edited
+    const windowHelp = p => {
+      const cfg = payoutSettings({ [p]: platformForm.value[p] })[p];
+      if (cfg.mode === 'each') {
+        const d = describeWindow(cfg, localToday());
+        return `A sale charged today (${fmtDay(d.from)}) is paid on ${fmtDay(d.nominal)}${d.arrival !== d.nominal ? ', which is not a business day, so it arrives on ' + fmtDayLong(d.arrival) : ''}.`;
+      }
+      const d = describeWindow(cfg, localToday());
+      const moved = d.arrival !== d.nominal ? ` It falls on a weekend or a Singapore public holiday, so it arrives on ${fmtDayLong(d.arrival)}.` : '';
+      return `The next settlement, on ${fmtDay(d.nominal)}, covers the sales charged from ${fmtDay(d.from)} to ${fmtDay(d.to)}. Each settlement covers about a month of sales; the exact days shift slightly with the length of the month.${moved}`;
+    };
+    const platformsSummary = computed(() => {
+      const st = platformState.value;
+      const on = PLATFORMS.filter(p => st[p]?.configured);
+      if (!on.length) return 'Paddle, Hotmart and Airwallex: settlement rules, fees and sync';
+      const at = syncState(settings.value).at;
+      const errors = on.filter(p => st[p]?.error);
+      return [on.map(p => PLATFORM_LABELS[p]).join(', '), at ? `Synced ${new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}` : 'Never synced',
+        errors.length ? `Sync failed: ${errors.map(p => PLATFORM_LABELS[p]).join(', ')}` : ''].filter(Boolean).join(' · ');
+    });
+
     // --- Live balances (Wise, Airwallex through the relay; cached for a day) ---
     const liveRows = ref([]);
     const liveConfigured = ref(null); // { wise, airwallex } from the relay's /health, null until known
@@ -612,7 +691,8 @@ export default {
       openPicker, closePicker, pickModel, filteredModels, modelMissing,
       bankAccounts, accountUsage, newAccount, currencyOptions, addAccount, updateAccount, deleteAccount,
       liveRows, liveConfigured, liveError, liveRefreshing, refreshLive, liveLastFetch, liveOptions, liveDisplay, LIVE_SOURCES, showTokenHash, copyTokenHash,
-      expCategories, subcategories, subUsage, newSub, expCategoryOptions, subsOf,
+      expCategories, subcategories, subUsage, newSub, expCategoryOptions, subsOf, closeWarning,
+      PLATFORMS, PLATFORM_LABELS, platformForm, platformHealth, platformCounts, platformState, platformSyncing, syncPlatforms, windowHelp,
       addSubcategory, updateSubcategory, deleteSubcategory,
     };
   },
@@ -645,9 +725,10 @@ export default {
               <p class="text-xs text-gray-400 mt-1">Bank accounts in other currencies are converted into it. Changing it relabels existing amounts; it does not convert them.</p>
             </div>
             <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">Actuals through</label>
-              <month-picker v-model="settings.actuals_through" block clearable placeholder="Not set" aria-label="Actuals through"/>
-              <p class="text-xs text-gray-400 mt-1">The last month with real figures. Revenue and P&L treat the months after it as forecasts.</p>
+              <label class="block text-sm font-medium text-gray-700 mb-1">Last closed month of Actuals</label>
+              <month-picker v-model="settings.actuals_through" block clearable placeholder="Not set" aria-label="Last closed month of Actuals"/>
+              <p class="text-xs text-gray-400 mt-1">Months after this one are forecasts. Close a month once the bank statements of every account are imported for it: its real figures then replace the plan, and the expected settlements start after it.</p>
+              <p v-if="closeWarning" class="text-xs text-amber-700 mt-1">{{ closeWarning }}</p>
             </div>
             <div>
               <label for="pay-day" class="block text-sm font-medium text-gray-700 mb-1">Payroll Pay Day</label>
@@ -655,7 +736,7 @@ export default {
                 <option :value="null">Last day of the month</option>
                 <option v-for="d in 28" :key="d" :value="d">Day {{ d }} of the month</option>
               </select>
-              <p class="text-xs text-gray-400 mt-1">Used to date salaries on the Upcoming Charges page.</p>
+              <p class="text-xs text-gray-400 mt-1">Used to date salaries on the Cash Calendar.</p>
             </div>
           </div>
           <save-bar :dirty="isDirty('company')" :saving="saving === 'company'" @save="saveSection('company')" @discard="discard('company')"></save-bar>
@@ -663,6 +744,67 @@ export default {
 
         <settings-section id="products" title="Products (ProfitWell)" :summary="summaries.products" :open="openSection === 'products'" :saved="justSaved === 'products'" @toggle="toggleSection('products')">
           <products-settings @saved="productsSaved"></products-settings>
+        </settings-section>
+
+        <settings-section id="platforms" title="Subscription platforms" :summary="summaries.platforms" :open="openSection === 'platforms'" :dirty="isDirty('platforms')" @toggle="toggleSection('platforms')">
+          <p class="text-sm text-gray-500 mb-4">
+            Vintana reads the active subscriptions and recent sales of Paddle, Hotmart and Airwallex once a day, then projects when each
+            platform pays OneTake: the Cash Calendar, the runway and the Cash Flow forecast use these settlements. Amounts exclude VAT.
+            Churn rates are set per scenario on the Cash Flow page.
+          </p>
+          <div class="flex items-center justify-between gap-3 flex-wrap rounded-lg border border-gray-100 bg-gray-50 px-3 py-3 text-sm mb-6">
+            <div class="space-y-1">
+              <div v-for="p in PLATFORMS" :key="p" class="text-xs text-gray-600">
+                <span class="font-medium text-gray-900">{{ PLATFORM_LABELS[p] + ': ' }}</span>
+                <template v-if="platformHealth && !platformHealth[p]"> not set up in the relay</template>
+                <template v-else-if="platformState[p] && platformState[p].configured">
+                  {{ (platformCounts[p] || {}).subs || 0 }} active subscriptions ({{ (platformCounts[p] || {}).priced || 0 }} with a known amount),
+                  {{ (platformCounts[p] || {}).charges || 0 }} recent sales<template v-if="platformState[p].at">, synced {{ new Date(platformState[p].at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) }}</template>
+                </template>
+                <template v-else> not synced yet</template>
+                <span v-if="platformState[p] && platformState[p].error" class="block text-red-600">Last sync failed: {{ platformState[p].error }}</span>
+              </div>
+            </div>
+            <button @click="syncPlatforms" :disabled="platformSyncing" class="px-3 py-1.5 text-xs rounded-md bg-white border border-gray-200 hover:bg-gray-100 disabled:opacity-50">{{ platformSyncing ? 'Syncing... (the first sync can take a few minutes)' : 'Sync now' }}</button>
+          </div>
+          <p v-if="platformHealth && PLATFORMS.some(p => !platformHealth[p])" class="text-xs text-gray-500 mb-6">
+            To set up a platform, add its keys to the relay secrets in the Bunny dashboard: <code>PADDLE_API_KEY</code> (Paddle);
+            <code>HOTMART_CLIENT_ID</code>, <code>HOTMART_CLIENT_SECRET</code> and <code>HOTMART_BASIC</code> (Hotmart);
+            <code>AIRWALLEX_CLIENT_ID</code> and <code>AIRWALLEX_API_KEY</code> (Airwallex, already used for the balances).
+          </p>
+
+          <div class="space-y-6">
+            <div v-for="p in PLATFORMS" :key="p">
+              <h3 class="text-sm font-semibold text-gray-900 mb-2">{{ PLATFORM_LABELS[p] }}</h3>
+              <p v-if="platformForm[p].mode === 'monthly'" class="text-sm text-gray-700 leading-8">
+                We receive on OneTake's bank account, on day
+                <input type="number" min="1" max="31" step="1" v-model.number="platformForm[p].day" :aria-label="PLATFORM_LABELS[p] + ': day of the month of the settlement'"
+                  class="w-16 mx-1 px-2 py-0.5 text-sm text-right border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
+                of the month, a settlement for all the sales that were charged to customers more than
+                <input type="number" min="0" max="60" step="1" v-model.number="platformForm[p].delay" :aria-label="PLATFORM_LABELS[p] + ': days between a sale and its settlement'"
+                  class="w-16 mx-1 px-2 py-0.5 text-sm text-right border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
+                days ago.
+              </p>
+              <p v-else class="text-sm text-gray-700 leading-8">
+                We receive on OneTake's bank account a settlement for each sale,
+                <input type="number" min="0" max="60" step="1" v-model.number="platformForm[p].delay" :aria-label="PLATFORM_LABELS[p] + ': days between a sale and its settlement'"
+                  class="w-16 mx-1 px-2 py-0.5 text-sm text-right border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
+                days after it was charged to the customer.
+              </p>
+              <p class="text-xs text-gray-400 mt-1">{{ windowHelp(p) }}</p>
+              <p class="text-sm text-gray-700 leading-8 mt-2">
+                {{ PLATFORM_LABELS[p] }} keeps
+                <input type="number" min="0" max="100" step="0.1" v-model.number="platformForm[p].pct" :aria-label="PLATFORM_LABELS[p] + ': fee in percent'"
+                  class="w-20 mx-1 px-2 py-0.5 text-sm text-right border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
+                % of each sale excl. VAT, plus
+                <input type="number" min="0" max="100" step="0.01" v-model.number="platformForm[p].fixed" :aria-label="PLATFORM_LABELS[p] + ': fixed fee per sale in EUR'"
+                  class="w-20 mx-1 px-2 py-0.5 text-sm text-right border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
+                EUR per sale.
+              </p>
+            </div>
+          </div>
+          <p class="text-xs text-gray-400 mt-4">A settlement that falls on a weekend or a Singapore public holiday arrives on the next business day; the sales it covers don't change.</p>
+          <save-bar :dirty="isDirty('platforms')" :saving="saving === 'platforms'" @save="saveSection('platforms')" @discard="discard('platforms')"></save-bar>
         </settings-section>
 
         <settings-section v-if="bankAccounts.length" id="bank" title="Bank accounts" :summary="summaries.bank" :open="openSection === 'bank'" :saved="justSaved === 'bank'" @toggle="toggleSection('bank')">

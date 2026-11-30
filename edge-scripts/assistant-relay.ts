@@ -23,8 +23,15 @@
  *   WISE_API_TOKEN          optional: a Wise *read only* personal API token (Wise > Settings > Developer tools >
  *                           API tokens). Gives /v1/balances the Wise balances.
  *   WISE_PROFILE_ID         optional: the Wise profile to read; without it, the business profile is used.
- *   AIRWALLEX_CLIENT_ID     } optional: an Airwallex API key restricted to reading balances (Airwallex >
- *   AIRWALLEX_API_KEY       } Developer > API keys). Gives /v1/balances the Airwallex balances.
+ *   AIRWALLEX_CLIENT_ID     } optional: an Airwallex read-only API key (Airwallex > Developer > API keys). Gives
+ *   AIRWALLEX_API_KEY       } /v1/balances the Airwallex balances (Balances: read) and /v1/subscriptions the
+ *                           Airwallex Billing subscriptions and paid invoices (Billing subscriptions, invoices
+ *                           and prices: read).
+ *   PADDLE_API_KEY          optional: a Paddle Billing API key with Subscriptions: read and Transactions: read
+ *                           (Paddle > Developer tools > Authentication). Gives /v1/subscriptions Paddle.
+ *   HOTMART_CLIENT_ID       } optional: Hotmart credentials (Hotmart > Tools > Developer credentials): client id,
+ *   HOTMART_CLIENT_SECRET   } client secret and the "Basic" token shown with them. Gives /v1/subscriptions
+ *   HOTMART_BASIC           } Hotmart.
  *   DB_TOKEN_RW_SHA256   SHA-256 (hex) of the read-write Turso token   } at least one; Settings > Assistant >
  *   DB_TOKEN_RO_SHA256   SHA-256 (hex) of the read-only Turso token    } "Show my token's fingerprint" gives it
  *   ALLOWED_ORIGINS      optional, comma-separated, replaces the default https://vintana.onetake.ai
@@ -34,7 +41,8 @@
  *
  * ENDPOINTS:
  *   GET  /health   {"ok": true, "providers": {"claude": bool, "openai": {"configured": bool, "host": string|null}},
- *                  "profitwell": bool, "wise": bool, "airwallex": bool}
+ *                  "profitwell": bool, "wise": bool, "airwallex": bool,
+ *                  "subscriptions": {"paddle": bool, "hotmart": bool, "airwallex": bool}}
  *   GET  /v1/models?provider=claude|openai   Authorization: Bearer <database token>
  *                  The provider's model list: {"models": [{"id", "name"}]}
  *   POST /v1/chat  Authorization: Bearer <database token>
@@ -60,6 +68,13 @@
  *                  {"wise": {"configured", "balances": [{"ref", "currency", "amount", "name"}], "error"?},
  *                   "airwallex": {...}, "fetched_at"}. Amounts in major units; Airwallex's is total_amount
  *                  (available + pending + reserved). One provider failing doesn't fail the other.
+ *
+ *   POST /v1/subscriptions  Authorization: Bearer <database token>
+ *                  body {"platform": "paddle"|"hotmart"|"airwallex", "kind": "subscriptions"|"charges"|"amounts",
+ *                  "since"?: ISO date (charges), "cursor"?: string, "ids"?: [Paddle subscription ids] (amounts)}
+ *                  One page of active subscriptions or of successful charges since a date, read only, in one shape
+ *                  for every platform (see the section below): {"items": [...], "next": cursor | null}.
+ *                  Amounts exclude tax. "amounts" gives the next charge of up to 25 Paddle subscriptions.
  *
  * ERRORS (JSON {"error": CODE, "message"?}):
  *   400 BAD_REQUEST, 400 MODEL_NOT_ALLOWED, 401 UNAUTHORIZED, 403 ORIGIN_NOT_ALLOWED, 405 METHOD_NOT_ALLOWED,
@@ -661,9 +676,240 @@ async function handleBalances(origin: string | null) {
   return json({ wise, airwallex, fetched_at: new Date().toISOString() }, 200, origin);
 }
 
+// --- Subscriptions (Paddle, Hotmart, Airwallex Billing) ------------------------------------------------------------
+// Read-only: lists active subscriptions and past charges, one page per call (the app loops over pages), and answers
+// with the same shape for every platform. Amounts are in major units and exclude tax.
+//   subscription: { id, status, currency, amount (one charge, null when unknown), interval: { unit, count },
+//                   next_charge_at (ISO), ends_at (ISO: a scheduled cancellation, or null), plan, updated_at }
+//   charge:       { id, charged_at (ISO), currency, amount }
+
+const PADDLE_URL      = 'https://api.paddle.com';
+const HOTMART_AUTH    = 'https://api-sec-vlc.hotmart.com/security/oauth/token';
+const HOTMART_URL     = 'https://developers.hotmart.com/payments/api/v1';
+const paddleConfigured  = () => !!secret('PADDLE_API_KEY');
+const hotmartConfigured = () => !!(secret('HOTMART_CLIENT_ID') && secret('HOTMART_CLIENT_SECRET') && secret('HOTMART_BASIC'));
+const SUBSCRIPTION_PLATFORMS: Record<string, () => boolean> = { paddle: paddleConfigured, hotmart: hotmartConfigured, airwallex: airwallexConfigured };
+const ZERO_DECIMAL = new Set(['JPY', 'KRW', 'VND', 'CLP', 'ISK', 'HUF', 'TWD', 'UGX', 'XAF', 'XOF']);
+const fromMinor = (v: any, currency: string) => { const n = num(v); return n === null ? null : ZERO_DECIMAL.has(currency) ? n : n / 100; };
+const isoFromMs = (v: any) => { const n = num(v); return n === null ? null : new Date(n).toISOString(); };
+const isoOrNull = (v: any) => (typeof v === 'string' && !isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
+
+class UpstreamError extends Error {}
+async function getJson(url: string, headers: Record<string, string>, who: string) {
+  const r = await fetch(url, { headers });
+  if (!r.ok) throw new UpstreamError(await errorMessage(r, who));
+  return r.json();
+}
+
+// Paddle Billing. The list doesn't give the next charge's amount (prices are localised per country, discounts apply),
+// so the app asks for it per subscription ("amounts"), only for new or changed ones.
+const paddleHeaders = () => ({ Authorization: `Bearer ${secret('PADDLE_API_KEY')}` });
+const paddleAfter = (meta: any) => { try { return new URL(meta?.pagination?.next).searchParams.get('after'); } catch { return null; } };
+
+async function paddleSubscriptions(cursor: string | null) {
+  const q = new URLSearchParams({ status: 'active', per_page: '200' });
+  if (cursor) q.set('after', cursor);
+  const data = await getJson(`${PADDLE_URL}/subscriptions?${q}`, paddleHeaders(), 'Paddle');
+  const items = (data?.data || []).map((s: any) => {
+    const change = s?.scheduled_change;
+    return {
+      id: String(s.id), status: String(s.status || ''), currency: String(s.currency_code || '').toUpperCase(), amount: null,
+      interval: { unit: String(s?.billing_cycle?.interval || 'month'), count: num(s?.billing_cycle?.frequency) || 1 },
+      next_charge_at: isoOrNull(s.next_billed_at),
+      ends_at: change && ['cancel', 'pause'].includes(change.action) ? isoOrNull(change.effective_at) : null,
+      plan: (s.items || []).map((i: any) => i?.price?.name || i?.price?.description || i?.product?.name).filter(Boolean).join(', ') || null,
+      updated_at: isoOrNull(s.updated_at),
+    };
+  });
+  return { items, next: data?.meta?.pagination?.has_more ? paddleAfter(data.meta) : null };
+}
+
+async function paddleAmounts(ids: string[]) {
+  const out: any[] = [];
+  for (let i = 0; i < ids.length; i += 5) {
+    out.push(...await Promise.all(ids.slice(i, i + 5).map(async id => {
+      const data = await getJson(`${PADDLE_URL}/subscriptions/${encodeURIComponent(id)}?include=next_transaction`, paddleHeaders(), 'Paddle');
+      const totals = data?.data?.next_transaction?.details?.totals;
+      const currency = String(totals?.currency_code || data?.data?.currency_code || '').toUpperCase();
+      const total = num(totals?.total), tax = num(totals?.tax) ?? 0;
+      return { id, currency, amount: total === null ? null : fromMinor(total - tax, currency) };
+    })));
+  }
+  return { items: out, next: null };
+}
+
+async function paddleCharges(since: string, cursor: string | null) {
+  const q = new URLSearchParams({ status: 'completed,paid', per_page: '200', order_by: 'billed_at[ASC]', 'billed_at[GTE]': since });
+  if (cursor) q.set('after', cursor);
+  const data = await getJson(`${PADDLE_URL}/transactions?${q}`, paddleHeaders(), 'Paddle');
+  const items = (data?.data || []).map((t: any) => {
+    const totals = t?.details?.totals || {};
+    const currency = String(totals.currency_code || t.currency_code || '').toUpperCase();
+    const total = num(totals.total), tax = num(totals.tax) ?? 0;
+    return { id: String(t.id), charged_at: isoOrNull(t.billed_at) || isoOrNull(t.created_at), currency,
+      amount: total === null ? null : fromMinor(total - tax, currency) };
+  }).filter((c: any) => c.charged_at && c.amount);
+  return { items, next: data?.meta?.pagination?.has_more ? paddleAfter(data.meta) : null };
+}
+
+// Hotmart: OAuth client credentials. HOTMART_BASIC is the "Basic" value Hotmart shows with the credentials.
+let hotmartToken: { value: string; until: number } | null = null;
+async function hotmartHeaders() {
+  if (!hotmartToken || hotmartToken.until < Date.now()) {
+    const q = new URLSearchParams({ grant_type: 'client_credentials', client_id: secret('HOTMART_CLIENT_ID'), client_secret: secret('HOTMART_CLIENT_SECRET') });
+    const basic = secret('HOTMART_BASIC').replace(/^Basic\s+/i, '');
+    const r = await fetch(`${HOTMART_AUTH}?${q}`, { method: 'POST', headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/json' } });
+    if (!r.ok) throw new UpstreamError(await errorMessage(r, 'Hotmart'));
+    const t = await r.json();
+    if (!t?.access_token) throw new UpstreamError('Hotmart did not return an access token.');
+    hotmartToken = { value: t.access_token, until: Date.now() + Math.max(60, (num(t.expires_in) || 3600) - 120) * 1000 };
+  }
+  return { Authorization: `Bearer ${hotmartToken.value}` };
+}
+
+async function hotmartSubscriptions(cursor: string | null) {
+  const q = new URLSearchParams({ status: 'ACTIVE', max_results: '500' });
+  if (cursor) q.set('page_token', cursor);
+  const data = await getJson(`${HOTMART_URL}/subscriptions?${q}`, await hotmartHeaders(), 'Hotmart');
+  const items = (data?.items || []).map((s: any) => ({
+    id: String(s.subscriber_code || s.subscription_id), status: String(s.status || ''),
+    currency: String(s?.price?.currency_code || '').toUpperCase(), amount: num(s?.price?.value),
+    // Hotmart gives the cycle in days (30, 90, 365...); the app turns it into months
+    interval: { unit: 'day', count: num(s?.plan?.recurrency_period) || 30 },
+    next_charge_at: isoFromMs(s.date_next_charge), ends_at: null,
+    plan: [s?.product?.name, s?.plan?.name].filter(Boolean).join(' · ') || null, updated_at: null,
+  }));
+  return { items, next: data?.page_info?.next_page_token || null };
+}
+
+async function hotmartCharges(since: string, cursor: string | null) {
+  const q = new URLSearchParams({ start_date: String(Date.parse(since)), end_date: String(Date.now()), max_results: '500' });
+  if (cursor) q.set('page_token', cursor);
+  const data = await getJson(`${HOTMART_URL}/sales/history?${q}`, await hotmartHeaders(), 'Hotmart');
+  const items = (data?.items || []).map((s: any) => {
+    const p = s?.purchase || {};
+    // Hotmart's fee base is the price before taxes; the price is the fallback
+    const base = num(p?.hotmart_fee?.base);
+    return { id: String(p.transaction || ''), status: String(p.status || ''),
+      charged_at: isoFromMs(p.approved_date ?? p.order_date),
+      currency: String((base !== null && p?.hotmart_fee?.currency_code) || p?.price?.currency_code || '').toUpperCase(),
+      amount: base ?? num(p?.price?.value) };
+  }).filter((c: any) => c.id && c.charged_at && c.amount && ['APPROVED', 'COMPLETE'].includes(c.status));
+  return { items, next: data?.page_info?.next_page_token || null };
+}
+
+// Airwallex Billing, with the same key as the balances (it needs Billing subscriptions and invoices: read)
+let airwallexToken: { value: string; until: number } | null = null;
+async function airwallexHeaders() {
+  if (!airwallexToken || airwallexToken.until < Date.now()) {
+    const login = await fetch(`${AIRWALLEX_URL}/api/v1/authentication/login`, {
+      method: 'POST',
+      headers: { 'x-client-id': secret('AIRWALLEX_CLIENT_ID'), 'x-api-key': secret('AIRWALLEX_API_KEY'), 'Content-Type': 'application/json' },
+    });
+    if (!login.ok) throw new UpstreamError(await errorMessage(login, 'Airwallex'));
+    const { token } = await login.json();
+    if (!token) throw new UpstreamError('Airwallex did not return an access token.');
+    airwallexToken = { value: token, until: Date.now() + 25 * 60 * 1000 };
+  }
+  return { Authorization: `Bearer ${airwallexToken.value}` };
+}
+// Cursor "p:<page_after>" or "n:<page number>", depending on how the list paginates
+function airwallexPage(q: URLSearchParams, cursor: string | null) {
+  if (cursor?.startsWith('p:')) q.set('page', cursor.slice(2));
+  if (cursor?.startsWith('n:')) q.set('page_num', cursor.slice(2));
+}
+function airwallexNext(data: any, cursor: string | null) {
+  if (typeof data?.page_after === 'string' && data.page_after) return 'p:' + data.page_after;
+  if (data?.has_more) return 'n:' + ((cursor?.startsWith('n:') ? Number(cursor.slice(2)) : 0) + 1);
+  return null;
+}
+const awxCycle = (o: any) => {
+  const c = o?.recurring || o?.duration || o?.billing_cycle;
+  const unit = String(c?.period_unit || c?.interval || '').toLowerCase();
+  return unit ? { unit, count: num(c?.period) ?? num(c?.interval_count) ?? 1 } : null;
+};
+
+async function airwallexSubscriptions(cursor: string | null) {
+  const headers = await airwallexHeaders();
+  const q = new URLSearchParams({ status: 'ACTIVE', page_size: '100' });
+  airwallexPage(q, cursor);
+  const data = await getJson(`${AIRWALLEX_URL}/api/v1/billing/subscriptions?${q}`, headers, 'Airwallex');
+  const prices = new Map<string, any>();
+  const priceOf = async (id: string) => {
+    if (!prices.has(id)) prices.set(id, await getJson(`${AIRWALLEX_URL}/api/v1/billing/prices/${encodeURIComponent(id)}`, headers, 'Airwallex').catch(() => null));
+    return prices.get(id);
+  };
+  const items = [];
+  for (const s of data?.items || []) {
+    const lines = s.items || s.line_items || s.subscription_items || [];
+    let amount = 0, currency = String(s.currency || '').toUpperCase(), interval = awxCycle(s);
+    for (const l of lines) {
+      const price = l.price || (l.price_id ? await priceOf(String(l.price_id)) : null);
+      const unit = num(price?.unit_amount) ?? num(price?.amount) ?? num(l.amount) ?? 0;
+      amount += unit * (num(l.quantity) ?? 1);
+      currency ||= String(price?.currency || '').toUpperCase();
+      interval ||= awxCycle(price);
+    }
+    const periodEnd = isoOrNull(s.current_period_end_at) || isoOrNull(s.current_period_end);
+    items.push({
+      id: String(s.id), status: String(s.status || ''), currency, amount: lines.length ? amount : null,
+      interval: interval || { unit: 'month', count: 1 },
+      next_charge_at: isoOrNull(s.next_billing_at) || periodEnd,
+      ends_at: isoOrNull(s.cancel_at) || isoOrNull(s.ends_at) || (s.cancel_at_period_end ? periodEnd : null),
+      plan: lines.map((l: any) => l?.price?.name || l?.price?.description || l?.description).filter(Boolean).join(', ') || null,
+      updated_at: isoOrNull(s.updated_at),
+    });
+  }
+  return { items, next: airwallexNext(data, cursor) };
+}
+
+async function airwallexCharges(since: string, cursor: string | null) {
+  const q = new URLSearchParams({ status: 'PAID', page_size: '100', from_created_at: since });
+  airwallexPage(q, cursor);
+  const data = await getJson(`${AIRWALLEX_URL}/api/v1/billing/invoices?${q}`, await airwallexHeaders(), 'Airwallex');
+  const items = (data?.items || []).map((inv: any) => {
+    const total = num(inv.total_amount) ?? num(inv.amount_paid) ?? num(inv.amount);
+    const tax = num(inv.tax_amount) ?? num(inv.total_tax_amount) ?? 0;
+    const excl = num(inv.subtotal_amount) ?? num(inv.amount_excluding_tax) ?? (total === null ? null : total - tax);
+    return { id: String(inv.id), charged_at: isoOrNull(inv.paid_at) || isoOrNull(inv.created_at),
+      currency: String(inv.currency || '').toUpperCase(), amount: excl };
+  }).filter((c: any) => c.charged_at && c.amount && String(c.id));
+  return { items, next: airwallexNext(data, cursor) };
+}
+
+async function handleSubscriptions(body: any, origin: string | null) {
+  const { platform, kind } = body;
+  const ready = SUBSCRIPTION_PLATFORMS[platform];
+  if (!ready) return json({ error: 'BAD_REQUEST', message: 'platform must be paddle, hotmart or airwallex' }, 400, origin);
+  if (!ready()) return json({ error: 'NOT_CONFIGURED', message: `${platform} is not set up in the relay secrets.` }, 500, origin);
+  const cursor = typeof body.cursor === 'string' && body.cursor.length <= 2000 ? body.cursor : null;
+  const since = typeof body.since === 'string' && !isNaN(Date.parse(body.since)) ? new Date(body.since).toISOString() : null;
+  try {
+    if (kind === 'subscriptions') {
+      return json(await ({ paddle: paddleSubscriptions, hotmart: hotmartSubscriptions, airwallex: airwallexSubscriptions } as any)[platform](cursor), 200, origin);
+    }
+    if (kind === 'charges') {
+      if (!since) return json({ error: 'BAD_REQUEST', message: 'since must be a date' }, 400, origin);
+      return json(await ({ paddle: paddleCharges, hotmart: hotmartCharges, airwallex: airwallexCharges } as any)[platform](since, cursor), 200, origin);
+    }
+    if (kind === 'amounts' && platform === 'paddle') {
+      const ids = body.ids;
+      if (!Array.isArray(ids) || !ids.length || ids.length > 25 || !ids.every((i: unknown) => typeof i === 'string' && /^sub_[a-z0-9]+$/.test(i))) {
+        return json({ error: 'BAD_REQUEST', message: 'ids must list 1 to 25 Paddle subscription ids' }, 400, origin);
+      }
+      return json(await paddleAmounts(ids), 200, origin);
+    }
+    return json({ error: 'BAD_REQUEST', message: 'kind must be subscriptions, charges or (Paddle) amounts' }, 400, origin);
+  } catch (e) {
+    console.log(`${platform} ${kind} failed`); // no amounts, no tokens in the logs
+    const message = e instanceof UpstreamError ? e.message : `${platform} could not be reached. Try again in a moment.`;
+    return json({ error: 'UPSTREAM', message }, 502, origin);
+  }
+}
+
 // --- Routing -----------------------------------------------------------------------------------------------------
 
-const ROUTES: Record<string, number> = { '/v1/chat': MAX_BODY_BYTES, '/v1/statement': STATEMENT_MAX_BYTES, '/v1/profitwell': 4096, '/v1/balances': 1024 };
+const ROUTES: Record<string, number> = { '/v1/chat': MAX_BODY_BYTES, '/v1/statement': STATEMENT_MAX_BYTES, '/v1/profitwell': 4096, '/v1/balances': 1024, '/v1/subscriptions': 4096 };
 
 export async function handle(req: Request): Promise<Response> {
   const origin = req.headers.get('origin');
@@ -675,7 +921,8 @@ export async function handle(req: Request): Promise<Response> {
     return json({ ok: true, providers: {
       claude: configured('claude'),
       openai: { configured: configured('openai'), host: configured('openai') ? hostOf(openaiBase()) : null },
-    }, profitwell: profitwellConfigured(), wise: wiseConfigured(), airwallex: airwallexConfigured() }, 200, origin);
+    }, profitwell: profitwellConfigured(), wise: wiseConfigured(), airwallex: airwallexConfigured(),
+    subscriptions: { paddle: paddleConfigured(), hotmart: hotmartConfigured(), airwallex: airwallexConfigured() } }, 200, origin);
   }
   const isModels = req.method === 'GET' && path === '/v1/models';
   if (!isModels && (req.method !== 'POST' || !(path in ROUTES))) return json({ error: 'METHOD_NOT_ALLOWED' }, 405, origin);
@@ -687,6 +934,7 @@ export async function handle(req: Request): Promise<Response> {
   }
   const servicesReady = path === '/v1/profitwell' ? profitwellConfigured()
     : path === '/v1/balances' ? (wiseConfigured() || airwallexConfigured())
+    : path === '/v1/subscriptions' ? Object.values(SUBSCRIPTION_PLATFORMS).some(f => f())
     : (configured('claude') || configured('openai'));
   if (!(process.env.DB_TOKEN_RW_SHA256 || process.env.DB_TOKEN_RO_SHA256) || !servicesReady) {
     console.log(`Refused ${req.method} ${path}: NOT_CONFIGURED`);
@@ -710,6 +958,7 @@ export async function handle(req: Request): Promise<Response> {
   if (path === '/v1/statement') return handleStatement(body, origin);
   if (path === '/v1/profitwell') return handleProfitwell(body, origin);
   if (path === '/v1/balances') return handleBalances(origin);
+  if (path === '/v1/subscriptions') return handleSubscriptions(body, origin);
 
   const provider = providerOf(body);
   const refused = checkModel(provider, body.model, origin);

@@ -53,6 +53,10 @@
           </div>
         </header>
         <main class="p-4 md:p-6 pb-24">
+          <div v-if="closeReminder" role="status" class="max-w-7xl mx-auto mb-4 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <i data-lucide="alert-triangle" class="w-4 h-4 mt-0.5 flex-shrink-0"></i>
+            <p class="flex-1">{{ closeReminder }} <router-link to="/settings?section=company" class="font-medium underline">Open Settings</router-link></p>
+          </div>
           <router-view></router-view>
         </main>
       </div>

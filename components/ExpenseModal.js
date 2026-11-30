@@ -9,7 +9,7 @@ import { evalFormulaExact, formulaProblem } from '../js/formula.js';
 
 const INPUT = 'w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500';
 
-// Add or edit an expense. Used by the Expenses, Upcoming Charges and Bank Statements pages.
+// Add or edit an expense. Used by the Expenses, Cash Calendar and Bank Statements pages.
 // `itemId` null = add; `prefill` sets fields of a new expense (e.g. from a bank statement line); `scenarioId` writes a
 // new expense's forecast to that scenario instead of the selected one. Emits `saved` after a change, `created` with
 // the new expense's id, `lookups-changed` after a category or sub-category is added, and `close` when dismissed.

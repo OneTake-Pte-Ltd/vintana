@@ -14,6 +14,8 @@ import {
 import { getBaseScenarioId } from '../schema.js';
 import { saveRunwayDay, loadRunwayHistory, today } from '../runwayHistory.js';
 import { loadCategoryLookups } from '../expenses.js';
+import { loadSubscriptionCash, payoutLine } from '../subscriptions.js';
+import { addDays, localToday } from '../payouts.js';
 import ExpenseModal from '../../components/ExpenseModal.js';
 import EmployeeModal from '../../components/EmployeeModal.js';
 
@@ -43,7 +45,8 @@ export default {
     const cashSource = ref(''); // where the cash figure comes from (live balances, statements)
     const totalExpenses = ref(0), totalPayroll = ref(0);
     const mrrSeries = ref(null), expensesByCat = ref([]);
-    const renewals = ref([]), payrollDue = ref([]);
+    const renewals = ref([]), payrollDue = ref([]), payoutsDue = ref([]);
+    const settlementsNow = ref(null); // this month's expected settlements (cents), null when the platforms aren't synced
     const cogsByMonth = ref({}); // cents: COGS expenses + payroll of departments mapped to COGS
     const expensesByMonth = ref({}); // cents, expenses + payroll, for the chart's months
     const mrrCanvasRef = ref(null), expenseCanvasRef = ref(null), marginCanvasRef = ref(null), runwayCanvasRef = ref(null);
@@ -70,7 +73,10 @@ export default {
     const sumOf = list => list.reduce((s, c) => s + c.amount, 0);
     const renewalsTotal = computed(() => sumOf(renewals.value));
     const payrollTotal = computed(() => sumOf(payrollDue.value));
-    const grandTotal = computed(() => renewalsTotal.value + payrollTotal.value);
+    const payoutsTotal = computed(() => sumOf(payoutsDue.value));
+    const grandTotal = computed(() => payoutsTotal.value - renewalsTotal.value - payrollTotal.value);
+    const movements = computed(() => [...payoutsDue.value, ...renewals.value, ...payrollDue.value]
+      .sort((x, y) => x.date - y.date || (x.kind === 'payout') - (y.kind === 'payout')));
     const payrollLabel = computed(() => {
       const list = payrollDue.value;
       if (!list.length) return '';
@@ -85,8 +91,9 @@ export default {
     const mrrDelta = computed(() => formatDelta(revenueNow.value, revenuePrev.value));
     const arr = computed(() => revenueNow.value * 12);
     const arrDelta = computed(() => ({ abs: mrrDelta.value.abs * 12, pct: mrrDelta.value.pct }));
-    const burnRate = computed(() => totalExpenses.value + totalPayroll.value - revenueNow.value);
-    // How long today's cash covers the upcoming charges (days), else cash / monthly burn (weeks or months)
+    // Money in this month: the expected settlements from the subscription platforms once synced, else MRR
+    const burnRate = computed(() => totalExpenses.value + totalPayroll.value - (settlementsNow.value ?? revenueNow.value));
+    // How long today's cash, plus the expected settlements, covers the upcoming charges (days), else cash / monthly burn
     const runwayInfo = ref({ unit: 'none' });
     const runwayText = computed(() => formatRunway(runwayInfo.value));
     const runwayBar = computed(() => {
@@ -132,7 +139,7 @@ export default {
       const range = dateRange.value;
       try {
         const start = range?.start || month, end = range?.end || month;
-        const [series, cash, expenses, scenarioEmp, mrrAround, expCat, cogsMonths, renewItems, renewValues, expMonths] =
+        const [series, cash, expenses, scenarioEmp, mrrAround, expCat, cogsMonths, renewItems, renewValues, expMonths, subCash] =
           await Promise.all([
             loadMrrSeries(sid, start, end),
             // Live balances are refreshed first when the cached ones are more than a day old
@@ -149,6 +156,8 @@ export default {
             loadExpenseValues(sid, month, horizonMonth(RUNWAY_DAYS)),
             query(`SELECT month, COALESCE(SUM(amount), 0) AS total FROM expense_values
                    WHERE scenario_id = ? AND month >= ? AND month <= ? GROUP BY month`, [sid, start, end]),
+            // Settlements: the rest of this month (for the burn) and the next RUNWAY_DAYS days (runway, table)
+            loadSubscriptionCash(sid, [addDays(localToday(), RUNWAY_DAYS), `${month}-31`].sort()[1], settings.value).catch(() => null),
           ]);
         if (run !== loadSeq) return;
 
@@ -173,10 +182,15 @@ export default {
           .reduce((s, e) => s + employeeCost(e), 0);
         cogsByMonth.value = Object.fromEntries(series.months.map(m => [m, (cogsExp[m] || 0) + cogsPayroll(m)]));
 
-        // Same charges as the Upcoming Charges page, soonest first
+        // Same lines as the Cash Calendar, soonest first
+        const todayIso = localToday();
+        const upcomingPayouts = (subCash?.payouts || []).filter(p => p.date >= todayIso && p.date <= addDays(todayIso, RUNWAY_DAYS) && p.net).map(payoutLine);
+        settlementsNow.value = subCash?.synced ? (subCash.byMonth[month]?.total || 0) : null;
         renewals.value = computeUpcomingCharges(renewItems, renewValues, RENEWAL_DAYS);
         payrollDue.value = computePayrollCharges(people, RENEWAL_DAYS, settings.value?.payroll_pay_day, settings.value?.dept_mapping);
-        runwayInfo.value = runwayFromData({ items: renewItems, values: renewValues, people, settings: settings.value,
+        const weekEnd = new Date(); weekEnd.setHours(0, 0, 0, 0); weekEnd.setDate(weekEnd.getDate() + RENEWAL_DAYS);
+        payoutsDue.value = upcomingPayouts.filter(p => p.date <= weekEnd);
+        runwayInfo.value = runwayFromData({ items: renewItems, values: renewValues, people, payouts: upcomingPayouts, settings: settings.value,
           cash: cashBalance.value, burn: burnRate.value });
         // The base scenario's runway is kept day by day (the latest figure of the day wins), then charted
         const isBase = sid === await getBaseScenarioId().catch(() => null);
@@ -311,7 +325,7 @@ export default {
 
     return {
       loading, mrr, mrrDelta, arr, arrDelta, cashBalance, cashSource, burnRate, runwayInfo, runwayText, runwayBar, runwayWhen, RUNWAY_DAYS,
-      mrrSeries, hasMrr, expensesByCat, marginNow, monthLabel, renewals, payrollDue, renewalsTotal, payrollTotal, grandTotal, payrollLabel,
+      mrrSeries, hasMrr, expensesByCat, marginNow, monthLabel, renewals, payrollDue, payoutsDue, movements, renewalsTotal, payrollTotal, payoutsTotal, grandTotal, payrollLabel, settlementsNow,
       categories, subcategories, editingExpenseId, editingEmployee, departments, scenarioIsBase, scenarioId, openCharge, loadData, loadLookups,
       mrrCanvasRef, expenseCanvasRef, marginCanvasRef, runwayCanvasRef, runwayHistory, HISTORY_DAYS, formatCents, formatRenewalDate, RENEWAL_DAYS,
     };
@@ -354,7 +368,7 @@ export default {
             <span class="text-base font-normal text-gray-500">{{ runwayText.unit }}</span>
           </div>
           <p v-if="runwayInfo.unit === 'days'" class="text-sm text-gray-600 mt-1">{{ runwayWhen }}</p>
-          <p v-else class="text-xs text-gray-400 mt-1">Cash covers every charge of the next {{ RUNWAY_DAYS }} days; estimated from the monthly burn.</p>
+          <p v-else class="text-xs text-gray-400 mt-1">Cash, plus the settlements expected meanwhile, covers every charge of the next {{ RUNWAY_DAYS }} days; estimated from the monthly burn.</p>
           <div class="mt-3 w-full bg-gray-100 rounded-full h-2.5">
             <div class="h-2.5 rounded-full transition-all" :class="runwayBar.color" :style="{ width: runwayBar.pct + '%' }"></div>
           </div>
@@ -377,46 +391,52 @@ export default {
         <p v-if="expensesByCat.length === 0" class="text-sm text-gray-400 text-center py-8">No expense data for this month</p>
       </div>
     </div>
-    <!-- Row 4: Upcoming Renewals -->
+    <!-- Row 4: Upcoming cash movements -->
     <div class="bg-white rounded-xl border border-gray-200 p-5">
-      <div class="flex items-center justify-between mb-4">
-        <h2 class="text-sm font-semibold text-gray-700">Upcoming Renewals <span class="font-normal text-gray-400">(next {{ RENEWAL_DAYS }} days, click a line to edit it)</span></h2>
-        <router-link to="/upcoming" class="text-xs text-indigo-600 hover:text-indigo-800">See all upcoming charges</router-link>
+      <div class="flex items-center justify-between mb-4 gap-3 flex-wrap">
+        <h2 class="text-sm font-semibold text-gray-700">Upcoming cash movements <span class="font-normal text-gray-400">(next {{ RENEWAL_DAYS }} days, click a charge to edit it)</span></h2>
+        <router-link to="/calendar" class="text-xs text-indigo-600 hover:text-indigo-800">Open the Cash Calendar</router-link>
       </div>
-      <div v-if="renewals.length || payrollDue.length" class="overflow-x-auto">
+      <div v-if="renewals.length || payrollDue.length || payoutsDue.length" class="overflow-x-auto">
       <table class="w-full text-sm whitespace-nowrap">
         <thead>
           <tr class="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
             <th class="sticky-col pb-2 pr-3 font-medium">Name</th>
             <th class="pb-2 pr-3 font-medium">Company</th>
             <th class="pb-2 font-medium text-right">Amount</th>
-            <th class="pb-2 font-medium text-right">Renewal Date</th>
+            <th class="pb-2 font-medium text-right">Date</th>
           </tr>
         </thead>
         <tbody>
-          <!-- Each row opens its expense, or the person's payroll, for editing -->
-          <tr v-for="r in renewals" :key="r.key" @click="openCharge(r)" @keydown.enter="openCharge(r)" tabindex="0"
-            :aria-label="'Edit ' + r.name" class="border-b border-gray-50 hover:bg-gray-50 cursor-pointer focus:outline-none focus-visible:bg-indigo-50">
-            <td class="sticky-col py-2.5 pr-3 text-gray-900">{{ r.name }}</td>
-            <td class="py-2.5 text-gray-500">{{ r.company || '—' }}</td>
-            <td class="py-2.5 text-right text-gray-900">{{ formatCents(r.amount) }}</td>
-            <td class="py-2.5 text-right text-gray-500" :title="r.estimated ? 'Estimated from the monthly spend' : ''">{{ r.estimated ? '≈ ' : '' }}{{ formatRenewalDate(r) }}</td>
-          </tr>
-          <tr v-if="!renewals.length"><td colspan="4" class="py-2.5 text-gray-400">No renewals</td></tr>
-          <tr v-for="p in payrollDue" :key="p.key" @click="openCharge(p)" @keydown.enter="openCharge(p)" tabindex="0"
-            :aria-label="'Edit ' + p.name" class="border-b border-gray-50 hover:bg-gray-50 cursor-pointer focus:outline-none focus-visible:bg-indigo-50">
-            <td class="sticky-col py-2.5 pr-3 text-gray-900">{{ p.name }}
-              <span class="ml-1 inline-flex items-center px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 text-[11px]">Payroll</span></td>
-            <td class="py-2.5 text-gray-500">{{ p.company || '—' }}</td>
-            <td class="py-2.5 text-right text-gray-900">{{ formatCents(p.amount) }}</td>
-            <td class="py-2.5 text-right text-gray-500">{{ formatRenewalDate(p) }}</td>
-          </tr>
+          <!-- Every movement in date order. Settlements (money in) are green; a charge opens its expense, or the person's payroll -->
+          <template v-for="r in movements" :key="r.key">
+            <tr v-if="r.kind === 'payout'" class="border-b border-gray-50 bg-emerald-50/40">
+              <td class="sticky-col py-2.5 pr-3 text-gray-900" style="background-color:inherit">{{ r.name }}
+                <span class="ml-1 inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px]">Settlement</span></td>
+              <td class="py-2.5 text-gray-500">{{ r.company }}</td>
+              <td class="py-2.5 text-right text-emerald-700 font-medium" :title="formatCents(r.gross) + ' of sales excl. VAT, minus ' + formatCents(r.fees) + ' fees'">+{{ formatCents(r.amount) }}</td>
+              <td class="py-2.5 text-right text-gray-500">{{ formatRenewalDate(r) }}</td>
+            </tr>
+            <tr v-else @click="openCharge(r)" @keydown.enter="openCharge(r)" tabindex="0"
+              :aria-label="'Edit ' + r.name" class="border-b border-gray-50 hover:bg-gray-50 cursor-pointer focus:outline-none focus-visible:bg-indigo-50">
+              <td class="sticky-col py-2.5 pr-3 text-gray-900">{{ r.name }}
+                <span v-if="r.kind === 'payroll'" class="ml-1 inline-flex items-center px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 text-[11px]">Payroll</span></td>
+              <td class="py-2.5 text-gray-500">{{ r.company || '' }}</td>
+              <td class="py-2.5 text-right text-gray-900">{{ formatCents(r.amount) }}</td>
+              <td class="py-2.5 text-right text-gray-500" :title="r.estimated ? 'Estimated from the monthly spend' : ''">{{ r.estimated ? '≈ ' : '' }}{{ formatRenewalDate(r) }}</td>
+            </tr>
+          </template>
         </tbody>
         <tfoot class="text-sm">
-          <!-- Sub-lines, muted, then the total: a heavier rule, a tinted band and a larger bold amount -->
+          <!-- Sub-lines, muted, then the net total: a heavier rule, a tinted band and a larger bold amount -->
+          <tr v-if="payoutsDue.length" class="text-gray-500">
+            <td colspan="2" class="sticky-col pt-3 pr-3" style="box-shadow:none">Settlements expected</td>
+            <td class="pt-3 text-right tabular-nums text-emerald-700">+{{ formatCents(payoutsTotal) }}</td>
+            <td></td>
+          </tr>
           <tr v-if="renewals.length" class="text-gray-500">
-            <td colspan="2" class="sticky-col pt-3 pr-3" style="box-shadow:none">Renewals</td>
-            <td class="pt-3 text-right tabular-nums">{{ formatCents(renewalsTotal) }}</td>
+            <td colspan="2" class="sticky-col pr-3" :class="payoutsDue.length ? 'pt-1' : 'pt-3'" style="box-shadow:none">Renewals</td>
+            <td class="text-right tabular-nums" :class="payoutsDue.length ? 'pt-1' : 'pt-3'">{{ formatCents(renewalsTotal) }}</td>
             <td></td>
           </tr>
           <tr v-if="payrollDue.length" class="text-gray-500">
@@ -425,14 +445,14 @@ export default {
             <td></td>
           </tr>
           <tr class="border-t-2 border-gray-300 bg-gray-50">
-            <td colspan="2" class="sticky-col py-3 pl-2 pr-3 font-semibold text-gray-900" style="background-color:#f9fafb;box-shadow:none">Total due in the next {{ RENEWAL_DAYS }} days</td>
-            <td class="py-3 text-right text-base font-bold text-gray-900 tabular-nums">{{ formatCents(grandTotal) }}</td>
+            <td colspan="2" class="sticky-col py-3 pl-2 pr-3 font-semibold text-gray-900" style="background-color:#f9fafb;box-shadow:none">Net cash movement in the next {{ RENEWAL_DAYS }} days</td>
+            <td :class="['py-3 text-right text-base font-bold tabular-nums', grandTotal >= 0 ? 'text-emerald-700' : 'text-gray-900']">{{ grandTotal >= 0 ? '+' : '' }}{{ formatCents(grandTotal) }}</td>
             <td class="bg-gray-50"></td>
           </tr>
         </tfoot>
       </table>
       </div>
-      <p v-else class="text-sm text-gray-400 py-4 text-center">No renewals or payroll in the next {{ RENEWAL_DAYS }} days</p>
+      <p v-else class="text-sm text-gray-400 py-4 text-center">No charges, payroll or settlements in the next {{ RENEWAL_DAYS }} days</p>
     </div>
   </div>
   <expense-modal v-if="editingExpenseId !== null" :item-id="editingExpenseId" :categories="categories" :subcategories="subcategories"

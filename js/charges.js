@@ -2,6 +2,7 @@ import { query } from './db.js';
 import { getBaseScenarioId } from './schema.js';
 import { employeeCost, isEmployedIn, payrollCategory, loadScenarioEmployees } from './payroll.js';
 import { chargeFromMonthly, generateMonthRange, isChargeMonth, weeklyAnchor, weeklyChargeDates, thresholdCharges } from './utils.js';
+import { loadUpcomingPayouts } from './subscriptions.js';
 
 const pad = n => String(n).padStart(2, '0');
 export const monthOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
@@ -93,21 +94,25 @@ export const RUNWAY_DAYS = 30;
 export const ITEMS_WITH_LAST_CHARGE_SQL = `SELECT ei.*, (SELECT MAX(bt.date) FROM bank_transactions bt
   WHERE bt.expense_item_id = ei.id AND bt.kind = 'expense') AS last_charge_date FROM expense_items ei WHERE ei.visible = 1`;
 
-// Pays the charges of the next RUNWAY_DAYS days (expenses and payroll, `charges`) from `cash`, in date order, with no
-// money coming in. If cash can't cover one of them: { unit: 'days', value, runsOutOn, blockedBy } (days until that
-// charge). If it covers all of them, the regular runway from the monthly `burn`: { unit: 'weeks' | 'months', value,
-// months } (weeks under 2 months), or { unit: 'positive' } when the company isn't burning cash.
+// Walks the next RUNWAY_DAYS days in date order from `cash`: charges (expenses and payroll) are paid from it, and
+// expected settlements from the subscription platforms (kind 'payout') are added to it; on the same day, charges
+// go first. If cash can't cover a charge: { unit: 'days', value, runsOutOn, blockedBy } (days until that charge).
+// If it covers all of them, the regular runway from the monthly `burn`: { unit: 'weeks' | 'months', value, months }
+// (weeks under 2 months), or { unit: 'positive' } when the company isn't burning cash.
 // { unit: 'none' } when the cash balance is unknown. Amounts in cents.
 export function computeRunway({ cash, charges, burn, now = new Date() }) {
   if (cash === null || cash === undefined) return { unit: 'none' };
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const sorted = [...charges].sort((a, b) => a.date - b.date || b.amount - a.amount);
+  const isIn = c => c.kind === 'payout';
+  const sorted = [...charges].sort((a, b) => a.date - b.date || isIn(a) - isIn(b) || b.amount - a.amount);
+  const out = sorted.filter(c => !isIn(c));
   const stop = c => ({ unit: 'days', value: Math.max(0, Math.round((c.date - today) / 864e5)), runsOutOn: c.date, blockedBy: c });
   if (cash <= 0) {
-    return sorted[0] ? { ...stop(sorted[0]), value: 0, runsOutOn: today } : { unit: 'days', value: 0, runsOutOn: today, blockedBy: null };
+    return out[0] ? { ...stop(out[0]), value: 0, runsOutOn: today } : { unit: 'days', value: 0, runsOutOn: today, blockedBy: null };
   }
   let left = cash;
   for (const c of sorted) {
+    if (isIn(c)) { left += c.amount; continue; }
     if (left < c.amount) return stop(c);
     left -= c.amount;
   }
@@ -117,11 +122,12 @@ export function computeRunway({ cash, charges, burn, now = new Date() }) {
 }
 
 // The runway from data already loaded: expense items (with last_charge_date), their values for the next RUNWAY_DAYS
-// days, the scenario's people and the settings
-export function runwayFromData({ items, values, people, settings, cash, burn, now = new Date() }) {
+// days, the scenario's people, the expected settlements (`payouts`, calendar lines) and the settings
+export function runwayFromData({ items, values, people, payouts = [], settings, cash, burn, now = new Date() }) {
   const charges = [
     ...computeUpcomingCharges(items, values, RUNWAY_DAYS, now),
     ...computePayrollCharges(people, RUNWAY_DAYS, settings?.payroll_pay_day, settings?.dept_mapping, now),
+    ...payouts,
   ];
   return computeRunway({ cash, charges, burn, now });
 }
@@ -129,12 +135,13 @@ export function runwayFromData({ items, values, people, settings, cash, burn, no
 // Loads what the runway needs for a scenario, then computes it
 export async function loadRunway(scenarioId, cash, burn, settings) {
   const now = new Date();
-  const [items, values, { employees }] = await Promise.all([
+  const [items, values, { employees }, { payouts }] = await Promise.all([
     query(ITEMS_WITH_LAST_CHARGE_SQL),
     loadExpenseValues(scenarioId, monthOf(now), horizonMonth(RUNWAY_DAYS, now)),
     loadScenarioEmployees(scenarioId),
+    loadUpcomingPayouts(scenarioId, RUNWAY_DAYS, settings).catch(() => ({ payouts: [] })),
   ]);
-  return runwayFromData({ items, values, people: employees, settings, cash, burn, now });
+  return runwayFromData({ items, values, people: employees, payouts, settings, cash, burn, now });
 }
 
 // How the runway reads: { value: '9', unit: 'days' }, { value: '6.5', unit: 'weeks' }, { value: '4.2', unit: 'months' }
@@ -150,7 +157,7 @@ export function horizonMonth(days, now = new Date()) {
   return monthOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days));
 }
 
-// Why an expense can't appear on the Upcoming Charges page, or null when it can
+// Why an expense can't appear on the Cash Calendar page, or null when it can
 export function undatedReason(item, now = new Date()) {
   if (item.end_month && item.end_month < monthOf(now)) return null; // finished: nothing to schedule
   if (item.recurrence === 'one_time') return item.start_month ? null : 'no month';
