@@ -5,6 +5,8 @@ import { loadAccounts, loadBalances, cashTotals, accountLabel, monthEnd, cashPos
 import { loadLiveBalances } from '../liveBalances.js';
 import { loadRunway, formatRunway } from '../charges.js';
 import { loadMrrTotals } from '../profitwell.js';
+import { loadSubscriptionCash, loadChurnRates, saveChurnRate } from '../subscriptions.js';
+import { PLATFORMS, PLATFORM_LABELS, CYCLES, CYCLE_LABELS } from '../payouts.js';
 
 const CAT_ROWS = [
   { db: 'Cost of Goods Sold (COGS)', key: 'cogs', label: 'Total COGS' },
@@ -17,7 +19,7 @@ const CAT_ROWS = [
 export default {
   name: 'CashFlowView',
   setup() {
-    const { ref, reactive, computed, onMounted, onBeforeUnmount, watch, inject, nextTick } = Vue;
+    const { ref, computed, onMounted, onBeforeUnmount, watch, inject, nextTick } = Vue;
 
     const scenarioId = inject('scenarioId');
     const dateRange = inject('dateRange');
@@ -27,7 +29,6 @@ export default {
 
     const loading = ref(true);
     const waterfall = ref([]);
-    const fundingEvents = ref([]);
     const accounts = ref([]);
     const balances = ref({});
     const totalsByMonth = ref({});
@@ -38,10 +39,6 @@ export default {
     const currentCash = ref(0);
     const cashSource = ref(''); // shown under Cash Balance when live balances are used
     const burnRate = ref(0);
-
-    const showModal = ref(false);
-    const editingId = ref(null);
-    const form = reactive({ name: '', month: '', amount: '', notes: '' });
 
     const chartRef = ref(null);
     let chart = null;
@@ -77,7 +74,7 @@ export default {
         const ms = generateMonthRange(range.start, range.end);
         months.value = ms;
 
-        const [revRows, expRows, empRows, fundRows, acc, bal, imports] = await Promise.all([
+        const [revRows, expRows, empRows, fundRows, acc, bal, imports, subCash, churn] = await Promise.all([
           loadMrrTotals(sid, ms[0], ms[ms.length - 1]),
           query(`SELECT ev.month, ec.name AS category, COALESCE(SUM(ev.amount), 0) AS total
                  FROM expense_values ev
@@ -92,7 +89,14 @@ export default {
           loadAccounts(),
           loadBalances(),
           query('SELECT account_id, period_start, period_end FROM statement_imports').catch(() => []),
+          loadSubscriptionCash(sid, monthEnd(ms[ms.length - 1]), settings.value).catch(e => {
+            toast('Could not compute the subscription settlements: ' + e.message, 'error');
+            return null;
+          }),
+          loadChurnRates(sid).catch(() => null),
         ]);
+        churnRates.value = churn;
+        subscriptionCash.value = subCash;
         if (run !== loadSeq) return;
         accounts.value = acc;
         balances.value = bal;
@@ -136,7 +140,11 @@ export default {
 
         const fundMap = {};
         fundRows.forEach(r => { fundMap[r.month] = (fundMap[r.month] || 0) + r.amount; });
-        fundingEvents.value = fundRows;
+
+        // Plan months after the last closed month take the expected settlements from the subscription platforms,
+        // once they are synced; earlier plan months keep the MRR
+        const firstOpenMonth = subCash?.firstDay?.slice(0, 7);
+        const usesSettlements = m => !!subCash?.synced && !!firstOpenMonth && m >= firstOpenMonth;
 
         const bankFlows = {};
         for (const l of bankLines) {
@@ -159,7 +167,9 @@ export default {
           const startCash = known(prevMonth(m)) !== undefined ? known(prevMonth(m)) : prevEnd;
           const isBank = bankSet.has(m);
           const bf = bankFlows[m] || { revenue: 0, funding: 0, otherIn: 0, cats: {} };
-          const revenue = isBank ? bf.revenue : (revMap[m] || 0);
+          const settled = !isBank && usesSettlements(m);
+          const subs = settled ? (subCash.byMonth[m] || { total: 0, paddle: 0, hotmart: 0, airwallex: 0 }) : null;
+          const revenue = isBank ? bf.revenue : settled ? subs.total : (revMap[m] || 0);
           const funding = isBank ? bf.funding : (fundMap[m] || 0);
           const otherIn = isBank ? bf.otherIn : 0;
           const cats = {};
@@ -174,7 +184,7 @@ export default {
           const actualEnd = isBank && totals[m]?.complete ? totals[m].total : undefined;
           const endCash = actualEnd !== undefined ? actualEnd : startCash + net;
           const unexplained = actualEnd !== undefined ? actualEnd - (startCash + net) : 0;
-          rows.push({ month: m, isBank, startCash, revenue, funding, otherIn, ...cats, unexplained, net: net + unexplained, endCash });
+          rows.push({ month: m, isBank, settled, subs, startCash, revenue, funding, otherIn, ...cats, unexplained, net: net + unexplained, endCash });
           prevEnd = endCash;
         }
         waterfall.value = rows;
@@ -208,95 +218,63 @@ export default {
     function renderChart() {
       destroyChart();
       if (!chartRef.value || waterfall.value.length === 0) return;
-      const labels = waterfall.value.map(r => monthLabel(r.month));
-      const data = waterfall.value.map(r => r.endCash / 100);
-      const zeroIdx = waterfall.value.findIndex(r => r.endCash <= 0);
+      const rows = waterfall.value;
+      const labels = rows.map(r => monthLabel(r.month));
+      const data = rows.map(r => r.endCash / 100);
+      const zeroIdx = rows.findIndex(r => r.endCash <= 0);
+      const datasets = [
+        {
+          label: 'Cash Balance', data,
+          borderColor: '#6366f1', backgroundColor: 'rgba(99, 102, 241, 0.08)',
+          fill: true, tension: 0.3, pointRadius: 3, pointHoverRadius: 6,
+        },
+        {
+          label: 'Zero', data: data.map(() => 0),
+          borderColor: '#ef4444', borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, fill: false,
+        },
+      ];
 
       chart = new Chart(chartRef.value.getContext('2d'), {
         type: 'line',
-        data: {
-          labels,
-          datasets: [
-            {
-              label: 'Cash Balance',
-              data,
-              borderColor: '#6366f1',
-              backgroundColor: 'rgba(99, 102, 241, 0.08)',
-              fill: true, tension: 0.3, pointRadius: 3, pointHoverRadius: 6,
-            },
-            {
-              label: 'Zero',
-              data: data.map(() => 0),
-              borderColor: '#ef4444',
-              borderDash: [6, 4], borderWidth: 1.5,
-              pointRadius: 0, fill: false,
-            },
-          ],
-        },
+        data: { labels, datasets },
         options: {
           responsive: true, maintainAspectRatio: false,
           plugins: {
             legend: { display: false },
             tooltip: {
-              filter: (item) => item.datasetIndex === 0,
+              filter: item => item.datasetIndex === 0,
               callbacks: {
-                label: (ctx) => formatCents(Math.round(ctx.raw * 100)),
-                afterLabel: (ctx) =>
-                  zeroIdx >= 0 && ctx.dataIndex === zeroIdx ? 'Cash depleted' : '',
+                label: ctx => formatCents(Math.round(ctx.raw * 100)),
+                afterLabel: ctx => (zeroIdx >= 0 && ctx.dataIndex === zeroIdx ? 'Cash depleted' : ''),
               },
             },
           },
           scales: {
-            y: {
-              ticks: { callback: v => formatCents(Math.round(v * 100)), maxTicksLimit: 6 },
-              grid: { color: '#f3f4f6' },
-            },
+            y: { ticks: { callback: v => formatCents(Math.round(v * 100)), maxTicksLimit: 6 }, grid: { color: '#f3f4f6' } },
             x: { grid: { display: false } },
           },
         },
       });
     }
 
-    function openAdd() {
-      editingId.value = null;
-      Object.assign(form, { name: '', month: currentMonth(), amount: '', notes: '' });
-      showModal.value = true;
-    }
-    function openEdit(ev) {
-      editingId.value = ev.id;
-      Object.assign(form, {
-        name: ev.name, month: ev.month,
-        amount: (ev.amount / 100).toFixed(2), notes: ev.notes || '',
-      });
-      showModal.value = true;
-    }
-    async function saveFunding() {
-      const cents = Math.round(parseFloat(form.amount || 0) * 100);
-      if (!form.name || !form.month || !cents) {
-        toast('Name, month, and amount are required', 'error'); return;
-      }
+    // --- Subscription churn, per scenario: saved as soon as a rate changes ---
+    const churnRates = ref(null); // { rates: { platform: { cycle: % } }, own: { platform: { cycle: true } } }
+    const subscriptionCash = ref(null);
+    const churnSaving = ref('');
+    async function setChurn(platform, cycle, value) {
+      const v = parseFloat(value);
+      if (!isFinite(v) || v < 0 || v > 100) { toast('Churn must be between 0 and 100%', 'error'); return; }
+      if (churnRates.value?.rates?.[platform]?.[cycle] === v) return;
+      churnSaving.value = platform + cycle;
       try {
-        if (editingId.value) {
-          await execute(`UPDATE funding_events SET name=?, month=?, amount=?, notes=? WHERE id=?`,
-            [form.name, form.month, cents, form.notes, editingId.value]);
-        } else {
-          await execute(
-            `INSERT INTO funding_events (name, month, amount, scenario_id, notes) VALUES (?,?,?,?,?)`,
-            [form.name, form.month, cents, scenarioId.value, form.notes]);
-        }
-        showModal.value = false;
-        toast('Funding event saved', 'success');
+        await saveChurnRate(scenarioId.value, platform, cycle, v);
+        toast('Churn rate saved', 'success');
         await loadData();
       } catch (e) { toast('Save failed: ' + e.message, 'error'); }
+      finally { churnSaving.value = ''; }
     }
-    async function deleteFunding(id) {
-      if (!confirm('Delete this funding event?')) return;
-      try {
-        await execute('DELETE FROM funding_events WHERE id = ?', [id]);
-        toast('Deleted', 'success');
-        await loadData();
-      } catch (e) { toast('Delete failed: ' + e.message, 'error'); }
-    }
+    const settledRows = computed(() => waterfall.value.some(r => r.settled));
+    const syncedPlatforms = computed(() => PLATFORMS.filter(p => waterfall.value.some(r => r.subs?.[p])));
 
     // Month-end balance typed by hand, in the account's currency. Clearing the box removes it.
     async function saveBalance(accountId, month, val) {
@@ -322,11 +300,11 @@ export default {
     watch(() => [scenarioId.value, dateRange.value, mrrVersion.value], () => loadData(), { deep: true });
 
     return {
-      loading, waterfall, months, fundingEvents, accounts, balances, totalsByMonth, fxErrors, accountLabel,
+      loading, waterfall, months, accounts, balances, totalsByMonth, fxErrors, accountLabel,
       currency: computed(() => getReportingCurrency()),
       currentCash, cashSource, burnRate, runway, runwayText, runwayTone, runwayWhen,
-      showModal, editingId, form, chartRef,
-      openAdd, openEdit, saveFunding, deleteFunding,
+      chartRef, churnRates, churnSaving, setChurn, subscriptionCash, settledRows, syncedPlatforms,
+      PLATFORMS, PLATFORM_LABELS, CYCLES, CYCLE_LABELS,
       saveBalance, centsToInput,
       formatCents, monthLabel, CAT_ROWS,
     };
@@ -359,6 +337,15 @@ export default {
       </div>
     </div>
 
+    <!-- Projected cash balance, with the subscription settlements of each forecast month -->
+    <div class="bg-white rounded-xl border border-gray-200 p-5">
+      <h2 class="text-sm font-semibold text-gray-700 mb-1">Projected Cash Balance</h2>
+      <p class="text-xs text-gray-400 mb-4">{{ settledRows ? 'Months after the last closed month count the settlements expected from Paddle, Hotmart and Airwallex (see the Cash Calendar).' : 'Forecast months use MRR. Set up the subscription platforms in Settings to use their expected settlements instead.' }}</p>
+      <div style="height: 300px"><canvas ref="chartRef" role="img" aria-label="Projected cash balance by month"></canvas></div>
+      <p v-if="waterfall.length === 0" class="text-sm text-gray-400 text-center py-8">No data for this period</p>
+      <p v-for="e in (subscriptionCash && subscriptionCash.fxErrors) || []" :key="e" class="text-xs text-red-600 mt-2">{{ e }}</p>
+    </div>
+
     <!-- Waterfall Table -->
     <div class="bg-white rounded-xl border border-gray-200">
       <h2 class="text-sm font-semibold text-gray-700 px-5 pt-5 mb-3">Cash Flow Waterfall</h2>
@@ -369,7 +356,7 @@ export default {
               <th class="text-left py-2 px-4 font-medium sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-white z-10 min-w-[9rem] md:min-w-[200px]"></th>
               <th v-for="r in waterfall" :key="r.month" class="text-right py-2 px-3 font-medium min-w-[100px]">
                 <div>{{ monthLabel(r.month) }}</div>
-                <div :class="['text-[10px] normal-case tracking-normal font-normal', r.isBank ? 'text-emerald-600' : 'text-gray-400']" :title="r.isBank ? 'From bank statements' : 'From the plan'">{{ r.isBank ? 'Bank' : 'Plan' }}</div>
+                <div :class="['text-[10px] normal-case tracking-normal font-normal', r.isBank ? 'text-emerald-600' : 'text-gray-400']" :title="r.isBank ? 'From bank statements' : r.settled ? 'From the plan, with the expected subscription settlements' : 'From the plan'">{{ r.isBank ? 'Bank' : 'Plan' }}</div>
               </th>
             </tr>
           </thead>
@@ -379,11 +366,15 @@ export default {
               <td v-for="r in waterfall" :key="r.month" class="text-right py-2 px-3 text-gray-900">{{ formatCents(r.startCash) }}</td>
             </tr>
             <tr class="border-b border-gray-100 bg-emerald-50/50">
-              <td class="py-2 px-4 text-emerald-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-emerald-50/50 z-10" title="Plan months: MRR from ProfitWell and the planned growth. Bank months: money received from customers.">+ Revenue (received in bank months)</td>
-              <td v-for="r in waterfall" :key="r.month" class="text-right py-2 px-3 text-emerald-700">{{ formatCents(r.revenue) }}</td>
+              <td class="py-2 px-4 text-emerald-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-emerald-50/50 z-10" title="Bank months: money received from customers. Plan months after the last closed month: expected settlements from the subscription platforms, after fees and churn. Earlier plan months: MRR.">+ Revenue</td>
+              <td v-for="r in waterfall" :key="r.month" class="text-right py-2 px-3 text-emerald-700" :title="r.isBank ? 'Received (bank statements)' : r.settled ? 'Expected settlements' : 'MRR'">{{ formatCents(r.revenue) }}</td>
+            </tr>
+            <tr v-for="p in syncedPlatforms" :key="p" class="border-b border-gray-100 bg-emerald-50/30">
+              <td class="py-1.5 pl-8 pr-4 text-xs text-emerald-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-emerald-50/30 z-10">{{ PLATFORM_LABELS[p] }} settlements</td>
+              <td v-for="r in waterfall" :key="r.month" class="text-right py-1.5 px-3 text-xs text-emerald-700">{{ r.settled ? formatCents(r.subs[p]) : '' }}</td>
             </tr>
             <tr class="border-b border-gray-100 bg-emerald-50/50">
-              <td class="py-2 px-4 text-emerald-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-emerald-50/50 z-10">+ Funding / Cash Injections</td>
+              <td class="py-2 px-4 text-emerald-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-emerald-50/50 z-10">+ Funding / Cash Injections <router-link to="/funding" class="ml-1 text-xs text-indigo-600 hover:text-indigo-800">Edit</router-link></td>
               <td v-for="r in waterfall" :key="r.month" class="text-right py-2 px-3 text-emerald-700">{{ formatCents(r.funding) }}</td>
             </tr>
             <tr v-if="waterfall.some(r => r.otherIn)" class="border-b border-gray-100 bg-emerald-50/50">
@@ -411,45 +402,33 @@ export default {
       </div>
     </div>
 
-    <!-- Runway Chart -->
-    <div class="bg-white rounded-xl border border-gray-200 p-5">
-      <h2 class="text-sm font-semibold text-gray-700 mb-4">Projected Cash Balance</h2>
-      <div style="height: 280px"><canvas ref="chartRef"></canvas></div>
-      <p v-if="waterfall.length === 0" class="text-sm text-gray-400 text-center py-8">No data for this period</p>
-    </div>
-
-    <!-- Funding Events -->
-    <div class="bg-white rounded-xl border border-gray-200 p-5">
-      <div class="flex items-center justify-between flex-wrap gap-2 mb-4">
-        <h2 class="text-sm font-semibold text-gray-700">Funding Events</h2>
-        <button @click="openAdd" class="text-sm text-indigo-600 hover:text-indigo-700 font-medium">+ Add</button>
+    <!-- Subscription churn for this scenario -->
+    <div v-if="churnRates" class="bg-white rounded-xl border border-gray-200 p-5">
+      <h2 class="text-sm font-semibold text-gray-700 mb-1">Subscription churn <span class="font-normal text-gray-400">this scenario</span></h2>
+      <p class="text-xs text-gray-400 mb-4">Share of revenue lost at each renewal, in %. A subscription counts for (1 - churn) at its next renewal, (1 - churn)² at the one after, and so on. Cycles in between use the nearest rate, scaled to their length (a 6-month plan uses the quarterly rate over two quarters). Changes are saved at once; the base scenario's rates are the defaults of the others.</p>
+      <div class="overflow-x-auto">
+        <table class="text-sm">
+          <thead>
+            <tr class="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
+              <th class="pb-2 pr-6 font-medium">Platform</th>
+              <th v-for="c in CYCLES" :key="c" class="pb-2 pr-4 font-medium">{{ CYCLE_LABELS[c] }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="p in PLATFORMS" :key="p" class="border-b border-gray-50">
+              <td class="py-2 pr-6 text-gray-700">{{ PLATFORM_LABELS[p] }}</td>
+              <td v-for="c in CYCLES" :key="c" class="py-2 pr-4">
+                <div class="flex items-center gap-1">
+                  <input type="number" step="0.1" min="0" max="100" :value="churnRates.rates[p][c]" :disabled="churnSaving === p + c"
+                    @change="setChurn(p, c, $event.target.value)" :aria-label="PLATFORM_LABELS[p] + ' ' + CYCLE_LABELS[c].toLowerCase() + ' churn per renewal, in percent'"
+                    class="w-20 px-2 py-1 text-sm text-right border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
+                  <span class="text-gray-400">%</span>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-      <div v-if="fundingEvents.length > 0" class="overflow-x-auto">
-      <table class="w-full text-sm whitespace-nowrap">
-        <thead>
-          <tr class="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
-            <th class="sticky-col pb-2 pr-3 font-medium">Name</th>
-            <th class="pb-2 pr-3 font-medium">Month</th>
-            <th class="pb-2 font-medium text-right">Amount</th>
-            <th class="pb-2 font-medium">Notes</th>
-            <th class="pb-2 font-medium text-right">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="ev in fundingEvents" :key="ev.id" class="border-b border-gray-50">
-            <td class="sticky-col py-2.5 pr-3 text-gray-900">{{ ev.name }} <span v-if="ev.is_actual" class="ml-1 inline-flex px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs">Received</span></td>
-            <td class="py-2.5 text-gray-500">{{ monthLabel(ev.month) }}</td>
-            <td class="py-2.5 text-right text-gray-900">{{ formatCents(ev.amount) }}</td>
-            <td class="py-2.5 text-gray-500 max-w-[200px] truncate">{{ ev.notes || '—' }}</td>
-            <td class="py-2.5 text-right space-x-2">
-              <button @click="openEdit(ev)" class="text-indigo-600 hover:text-indigo-700 text-xs">Edit</button>
-              <button @click="deleteFunding(ev.id)" class="text-red-500 hover:text-red-600 text-xs">Delete</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      </div>
-      <p v-else class="text-sm text-gray-400 text-center py-4">No funding events for this scenario</p>
     </div>
 
     <!-- Month-end balances, per bank account -->
@@ -492,34 +471,6 @@ export default {
 
   </div>
 
-  <!-- Funding Modal -->
-  <div v-if="showModal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-    <div class="bg-white rounded-xl p-6 w-full max-w-md mx-4">
-      <h3 class="text-lg font-semibold text-gray-900 mb-4">{{ editingId ? 'Edit' : 'Add' }} Funding Event</h3>
-      <div class="space-y-3">
-        <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Name</label>
-          <input v-model="form.name" type="text" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="e.g. Seed Round"/>
-        </div>
-        <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Month</label>
-          <month-picker v-model="form.month" block aria-label="Month"/>
-        </div>
-        <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Amount ({{ currency }})</label>
-          <input v-model="form.amount" type="number" step="0.01" min="0" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="0.00"/>
-        </div>
-        <div>
-          <label class="block text-sm font-medium text-gray-700 mb-1">Notes</label>
-          <textarea v-model="form.notes" rows="2" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="Optional"></textarea>
-        </div>
-      </div>
-      <div class="flex justify-end gap-3 mt-5">
-        <button @click="showModal = false" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
-        <button @click="saveFunding" class="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">Save</button>
-      </div>
-    </div>
-  </div>
 </div>
   `,
 };

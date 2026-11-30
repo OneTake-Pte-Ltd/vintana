@@ -1,5 +1,5 @@
 import { query } from '../db.js';
-import { formatCents, monthLabelFull, currentMonth } from '../utils.js';
+import { formatCents, monthLabel, monthLabelFull, currentMonth, addMonths } from '../utils.js';
 import { loadScenarioEmployees } from '../payroll.js';
 import {
   loadExpenseValues, computeUpcomingCharges, computePayrollCharges, horizonMonth, undatedReason,
@@ -7,7 +7,15 @@ import {
 import {
   loadCategoryLookups, categoryOptions, subcategoryOptions, RECURRENCE_OPTIONS, recurrenceLabel, updateExpenseField,
 } from '../expenses.js';
+import { loadSubscriptionCash, payoutLine } from '../subscriptions.js';
+import { PLATFORMS, PLATFORM_LABELS, localToday, daysInMonth } from '../payouts.js';
+
+const CHART_MONTHS = 12;
+const PLATFORM_COLORS = { paddle: '#6366f1', hotmart: '#f59e0b', airwallex: '#10b981' };
 import ExpenseModal from '../../components/ExpenseModal.js';
+
+// Cash Calendar: what leaves the bank (expenses, payroll) and what comes in (settlements from Paddle, Hotmart and
+// Airwallex, subscriptions.js) over the next days, in date order.
 
 // 'month' = the rest of the current month; numbers are days from today
 const WINDOWS = ['month', 30, 60, 90];
@@ -19,10 +27,10 @@ const pref = (key, fallback) => { try { return localStorage.getItem(key) ?? fall
 const savePref = (key, v) => { try { localStorage.setItem(key, String(v)); } catch { /* storage unavailable */ } };
 
 export default {
-  name: 'UpcomingChargesView',
+  name: 'CashCalendarView',
   components: { ExpenseModal },
   setup() {
-    const { ref, computed, onMounted, watch, inject } = Vue;
+    const { ref, computed, onMounted, onBeforeUnmount, watch, inject, nextTick } = Vue;
     const router = VueRouter.useRouter();
     const scenarioId = inject('scenarioId');
     const settings = inject('settings');
@@ -33,8 +41,11 @@ export default {
     const windowLabel = w => (w === 'month' ? 'This month' : `${w} days`);
     const periodLabel = computed(() => (win.value === 'month' ? 'rest of this month' : `next ${win.value} days`));
     const includePayroll = ref(pref('vintana_upcoming_payroll', '1') !== '0');
+    const includePayouts = ref(pref('vintana_calendar_payouts', '1') !== '0');
     watch(win, w => savePref('vintana_upcoming_days', w));
     watch(includePayroll, v => savePref('vintana_upcoming_payroll', v ? '1' : '0'));
+    watch(includePayouts, v => savePref('vintana_calendar_payouts', v ? '1' : '0'));
+    const mrrVersion = inject('mrrVersion', ref(0));
 
     const items = ref([]);
     const values = ref({});
@@ -43,12 +54,14 @@ export default {
     const subcategories = ref([]);
     const loading = ref(true);
     const modalItemId = ref(null);
+    const payouts = ref([]); // settlements over the longest window, as calendar lines
+    const payoutsSynced = ref(true);
 
     const load = async () => {
       if (!scenarioId.value) return;
       if (!items.value.length) loading.value = true;
       try {
-        const [rows, vals, emp, lookups] = await Promise.all([
+        const [rows, vals, emp, lookups, pay] = await Promise.all([
           query(`
             SELECT ei.*, ec.name AS category_name,
               (SELECT MAX(bt.date) FROM bank_transactions bt WHERE bt.expense_item_id = ei.id AND bt.kind = 'expense') AS last_charge_date
@@ -57,26 +70,92 @@ export default {
           loadExpenseValues(scenarioId.value, currentMonth(), horizonMonth(Math.max(...WINDOWS.map(w => windowDays(w))))),
           loadScenarioEmployees(scenarioId.value),
           loadCategoryLookups(),
+          // One projection for the chart's 12 months; the list uses its settlements from today
+          loadSubscriptionCash(scenarioId.value, chartEnd(), settings.value).catch(e => {
+            toast('Could not compute the settlements: ' + e.message, 'error');
+            return { payouts: [], byMonth: {}, synced: true };
+          }),
         ]);
+        const todayIso = localToday();
+        payouts.value = pay.payouts.filter(p => p.date >= todayIso).map(payoutLine);
+        byMonth.value = pay.byMonth || {};
+        payoutsSynced.value = pay.synced;
         items.value = rows;
         values.value = vals;
         employees.value = emp.employees;
         categories.value = lookups.categories;
         subcategories.value = lookups.subcategories;
       } catch (e) {
-        toast('Failed to load upcoming charges: ' + e.message, 'error');
+        toast('Failed to load the Cash Calendar: ' + e.message, 'error');
       } finally {
         loading.value = false;
       }
     };
+    // --- Projected settlements, 12 months from this one, stacked by platform ---
+    const byMonth = ref({});
+    const chartMonths = computed(() => Array.from({ length: CHART_MONTHS }, (_, i) => addMonths(currentMonth(), i)));
+    function chartEnd() {
+      const [y, m] = addMonths(currentMonth(), CHART_MONTHS - 1).split('-').map(Number);
+      return `${y}-${String(m).padStart(2, '0')}-${String(daysInMonth(y, m)).padStart(2, '0')}`;
+    }
+    const chartTotal = computed(() => chartMonths.value.reduce((s, m) => s + (byMonth.value[m]?.total || 0), 0));
+    const chartRef = ref(null);
+    let chart = null;
+    const destroyChart = () => { if (chart) { chart.destroy(); chart = null; } };
+    function renderChart() {
+      destroyChart();
+      if (!chartRef.value || !payoutsSynced.value) return;
+      const ms = chartMonths.value;
+      chart = new Chart(chartRef.value.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: ms.map(monthLabel),
+          datasets: PLATFORMS.map(p => ({
+            label: PLATFORM_LABELS[p], data: ms.map(m => (byMonth.value[m]?.[p] || 0) / 100),
+            backgroundColor: PLATFORM_COLORS[p], borderRadius: 3, stack: 'settlements', maxBarThickness: 40,
+          })),
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } },
+            tooltip: {
+              callbacks: {
+                label: c => `${c.dataset.label}: ${formatCents(Math.round(c.raw * 100))}`,
+                footer: items => `Total: ${formatCents(Math.round(items.reduce((s, i) => s + i.raw, 0) * 100))}`,
+              },
+            },
+          },
+          scales: {
+            x: { stacked: true, grid: { display: false } },
+            y: { stacked: true, beginAtZero: true, ticks: { callback: v => formatCents(Math.round(v * 100)), maxTicksLimit: 6 }, grid: { color: '#f3f4f6' } },
+          },
+        },
+      });
+    }
+    watch(loading, async l => { if (!l) { await nextTick(); renderChart(); } });
+    watch(byMonth, async () => { await nextTick(); renderChart(); });
+    onBeforeUnmount(destroyChart);
+
     onMounted(load);
     watch(scenarioId, load);
+    watch(mrrVersion, load);
 
     const expenseCharges = computed(() => computeUpcomingCharges(items.value, values.value, days.value));
     const payrollCharges = computed(() => includePayroll.value
       ? computePayrollCharges(employees.value, days.value, settings.value?.payroll_pay_day, settings.value?.dept_mapping)
       : []);
-    const allCharges = computed(() => [...expenseCharges.value, ...payrollCharges.value]);
+    const payoutLines = computed(() => {
+      if (!includePayouts.value) return [];
+      const now = new Date();
+      const until = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days.value);
+      return payouts.value.filter(p => p.date <= until && p.amount);
+    });
+    const outgoing = computed(() => [...expenseCharges.value, ...payrollCharges.value]);
+    const allCharges = computed(() => [...outgoing.value, ...payoutLines.value]);
+    const isIn = c => c.kind === 'payout';
+    const signed = c => (isIn(c) ? c.amount : -c.amount);
 
     // --- Sorting: by date (grouped by month) by default, any column on click ---
     const sortCol = ref('date');
@@ -87,8 +166,8 @@ export default {
       name: c => (c.name || '').toLowerCase(),
       category: c => (c.category_name || '').toLowerCase(),
       subcategory: c => subName(c).toLowerCase(),
-      recurrence: c => ({ weekly: 0, threshold: 0.5, monthly: 1, quarterly: 2, annual: 3, one_time: 4, payroll: 5 }[c.recurrence] || 9),
-      amount: c => c.amount,
+      recurrence: c => (isIn(c) ? 6 : { weekly: 0, threshold: 0.5, monthly: 1, quarterly: 2, annual: 3, one_time: 4, payroll: 5 }[c.recurrence] || 9),
+      amount: c => signed(c),
     };
     const toggleSort = col => {
       if (sortCol.value === col) sortAsc.value = !sortAsc.value;
@@ -107,21 +186,23 @@ export default {
     });
     // Month groups only make sense when the list is in date order
     const groups = computed(() => {
-      if (sortCol.value !== 'date') return [{ month: null, charges: charges.value, total: null }];
+      if (sortCol.value !== 'date') return [{ month: null, charges: charges.value }];
       const out = [];
       for (const c of charges.value) {
         let g = out[out.length - 1];
-        if (!g || g.month !== c.month) { g = { month: c.month, charges: [], total: 0 }; out.push(g); }
+        if (!g || g.month !== c.month) { g = { month: c.month, charges: [], in: 0, out: 0 }; out.push(g); }
         g.charges.push(c);
-        g.total += c.amount;
+        if (isIn(c)) g.in += c.amount; else g.out += c.amount;
       }
       return out;
     });
 
-    const total = computed(() => allCharges.value.reduce((s, c) => s + c.amount, 0));
+    const total = computed(() => outgoing.value.reduce((s, c) => s + c.amount, 0));
+    const totalIn = computed(() => payoutLines.value.reduce((s, c) => s + c.amount, 0));
+    const net = computed(() => totalIn.value - total.value);
     const payrollTotal = computed(() => payrollCharges.value.reduce((s, c) => s + c.amount, 0));
-    const largest = computed(() => allCharges.value.reduce((best, c) => (!best || c.amount > best.amount ? c : best), null));
-    const nextCharge = computed(() => [...allCharges.value].sort((a, b) => a.date - b.date)[0] || null);
+    const nextCharge = computed(() => [...outgoing.value].sort((a, b) => a.date - b.date)[0] || null);
+    const nextPayout = computed(() => payoutLines.value[0] || null);
 
     const undated = computed(() => {
       const r = { 'no renewal day': 0, 'no start month': 0, 'no month': 0, 'no threshold': 0 };
@@ -131,6 +212,7 @@ export default {
 
     // --- Opening and editing ---
     const open = c => {
+      if (isIn(c)) return;
       if (c.kind === 'expense') { modalItemId.value = c.id; return; }
       const e = c.employee;
       router.push({ path: '/payroll', query: { edit: e._source === 'scenario' ? 's' + e._scenarioEmployeeId : String(e.id) } });
@@ -156,7 +238,10 @@ export default {
       const n = Math.round((d - today) / 864e5);
       return n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : `In ${n} days`;
     };
-    const kindLabel = c => c.kind === 'payroll' ? 'Payroll' : recurrenceLabel(c.recurrence);
+    const kindLabel = c => c.kind === 'payroll' ? 'Payroll' : isIn(c) ? 'Settlement' : recurrenceLabel(c.recurrence);
+    const shortDay = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    const payoutTitle = c => `Sales charged ${shortDay(c.from)} to ${shortDay(c.to)}: ${formatCents(c.gross)} excl. VAT, minus ${formatCents(c.fees)} fees`
+      + (c.projectedShare > 0.001 ? `. ${Math.round(c.projectedShare * 100)}% of it is projected renewals, after churn.` : '. Every sale is already charged.');
     const columns = [
       { key: 'date', label: 'Date' },
       { key: 'name', label: 'Charge' },
@@ -167,7 +252,8 @@ export default {
     ];
 
     return {
-      WINDOWS, win, days, windowLabel, periodLabel, includePayroll, loading, charges, groups, total, payrollTotal, largest, nextCharge, undated,
+      chartRef, chartTotal, CHART_MONTHS, WINDOWS, win, days, windowLabel, periodLabel, includePayroll, includePayouts, payoutsSynced, loading, charges, groups, total, totalIn, net,
+      payrollTotal, nextCharge, nextPayout, undated, isIn, payoutTitle, shortDay,
       columns, sortCol, sortAsc, toggleSort, modalItemId, categories, subcategories, catOptions, subOptionsFor, subName,
       open, saveField, load, RECURRENCE_OPTIONS, formatCents, monthLabelFull, fmtDate, daysAway, kindLabel, recurrenceLabel,
     };
@@ -175,8 +261,14 @@ export default {
   template: `
     <div class="space-y-6">
       <div class="flex items-center justify-between flex-wrap gap-3">
-        <h1 class="text-2xl font-bold text-gray-900">Upcoming Charges</h1>
+        <h1 class="text-2xl font-bold text-gray-900">Cash Calendar</h1>
         <div class="flex items-center gap-4 flex-wrap">
+          <button @click="includePayouts = !includePayouts" role="switch" :aria-checked="includePayouts" class="flex items-center gap-2 text-sm text-gray-600">
+            <span :class="['relative inline-flex h-5 w-9 rounded-full transition-colors', includePayouts ? 'bg-emerald-600' : 'bg-gray-200']">
+              <span :class="['absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform', includePayouts ? 'translate-x-4' : '']"></span>
+            </span>
+            Include settlements
+          </button>
           <button @click="includePayroll = !includePayroll" role="switch" :aria-checked="includePayroll" class="flex items-center gap-2 text-sm text-gray-600">
             <span :class="['relative inline-flex h-5 w-9 rounded-full transition-colors', includePayroll ? 'bg-indigo-600' : 'bg-gray-200']">
               <span :class="['absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform', includePayroll ? 'translate-x-4' : '']"></span>
@@ -195,28 +287,40 @@ export default {
       <div v-if="loading" class="text-gray-400 py-12 text-center">Loading...</div>
 
       <template v-else>
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <p v-if="includePayouts && !payoutsSynced" class="text-sm text-gray-500">
+          Settlements from Paddle, Hotmart and Airwallex appear once a platform is set up in the relay and synced
+          (<router-link to="/settings?section=platforms" class="text-indigo-600 hover:text-indigo-800">Settings &gt; Subscription platforms</router-link>).
+        </p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div class="bg-white rounded-xl border border-gray-200 p-5">
-            <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Total ({{ periodLabel }})</span>
+            <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Money out ({{ periodLabel }})</span>
             <div class="text-2xl font-bold text-gray-900 mt-2">{{ formatCents(total) }}</div>
-            <div class="text-xs text-gray-400 mt-1">{{ charges.length }} charge{{ charges.length !== 1 ? 's' : '' }}<template v-if="includePayroll">, incl. {{ formatCents(payrollTotal) }} payroll</template></div>
+            <div class="text-xs text-gray-400 mt-1">{{ charges.filter(c => !isIn(c)).length }} charge{{ charges.filter(c => !isIn(c)).length !== 1 ? 's' : '' }}<template v-if="includePayroll">, incl. {{ formatCents(payrollTotal) }} payroll</template></div>
           </div>
           <div class="bg-white rounded-xl border border-gray-200 p-5">
-            <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Next Charge</span>
+            <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Money in ({{ periodLabel }})</span>
+            <div class="text-2xl font-bold text-emerald-700 mt-2">{{ includePayouts ? formatCents(totalIn) : 'Hidden' }}</div>
+            <div class="text-xs text-gray-400 mt-1">Expected settlements, after fees and churn</div>
+          </div>
+          <div class="bg-white rounded-xl border border-gray-200 p-5">
+            <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Net ({{ periodLabel }})</span>
+            <div :class="['text-2xl font-bold mt-2', net >= 0 ? 'text-emerald-700' : 'text-red-700']">{{ net >= 0 ? '+' : '' }}{{ formatCents(net) }}</div>
+            <div class="text-xs text-gray-400 mt-1">Money in minus money out</div>
+          </div>
+          <div class="bg-white rounded-xl border border-gray-200 p-5">
+            <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Next charge</span>
             <template v-if="nextCharge">
               <div class="text-2xl font-bold text-gray-900 mt-2">{{ formatCents(nextCharge.amount) }}</div>
               <div class="text-xs text-gray-400 mt-1 truncate">{{ nextCharge.name }} · {{ fmtDate(nextCharge.date) }}</div>
             </template>
             <div v-else class="text-sm text-gray-400 mt-3">None</div>
           </div>
-          <div class="bg-white rounded-xl border border-gray-200 p-5">
-            <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Largest Charge</span>
-            <template v-if="largest">
-              <div class="text-2xl font-bold text-gray-900 mt-2">{{ formatCents(largest.amount) }}</div>
-              <div class="text-xs text-gray-400 mt-1 truncate">{{ largest.name }} · {{ fmtDate(largest.date) }}</div>
-            </template>
-            <div v-else class="text-sm text-gray-400 mt-3">None</div>
-          </div>
+        </div>
+
+        <div v-if="payoutsSynced" class="bg-white rounded-xl border border-gray-200 p-5">
+          <h2 class="text-sm font-semibold text-gray-700 mb-1">Projected settlements <span class="font-normal text-gray-400">next {{ CHART_MONTHS }} months, by platform</span></h2>
+          <p class="text-xs text-gray-400 mb-4">What Paddle, Hotmart and Airwallex are expected to pay into the bank each month, after fees and churn: {{ formatCents(chartTotal) }} in total. This month includes the settlements already received since the 1st.</p>
+          <div style="height: 280px"><canvas ref="chartRef" role="img" aria-label="Projected settlements per month for the next 12 months, stacked by platform: Paddle, Hotmart and Airwallex"></canvas></div>
         </div>
 
         <div class="bg-white rounded-xl border border-gray-200 overflow-x-auto">
@@ -238,10 +342,12 @@ export default {
               <template v-for="g in groups" :key="g.month || 'all'">
                 <tr v-if="g.month" class="bg-gray-50/60 border-b border-gray-100">
                   <td colspan="5" class="px-4 py-2 text-xs font-semibold text-gray-700 uppercase tracking-wide">{{ monthLabelFull(g.month) }}</td>
-                  <td class="px-4 py-2 text-right text-xs font-semibold text-gray-700 tabular-nums">{{ formatCents(g.total) }}</td>
+                  <td class="px-4 py-2 text-right text-xs font-semibold text-gray-700 tabular-nums whitespace-nowrap">
+                    <span v-if="g.in" class="text-emerald-700">+{{ formatCents(g.in) }}</span><span v-if="g.in && g.out" class="text-gray-300"> · </span><span v-if="g.out">{{ formatCents(g.out) }}</span>
+                  </td>
                   <td></td>
                 </tr>
-                <tr v-for="c in g.charges" :key="c.key" @click="open(c)" class="border-b border-gray-100 hover:bg-gray-50 cursor-pointer">
+                <tr v-for="c in g.charges" :key="c.key" @click="open(c)" :class="['border-b border-gray-100', isIn(c) ? 'bg-emerald-50/40' : 'hover:bg-gray-50 cursor-pointer']">
                   <td class="sticky-col px-4 py-3 whitespace-nowrap">
                     <div class="text-gray-900">{{ fmtDate(c.date) }}</div>
                     <div class="text-xs text-gray-400">{{ daysAway(c.date) }}</div>
@@ -254,7 +360,8 @@ export default {
                         <span class="font-medium text-gray-900" :title="c.charge_label ? 'Charge label: ' + c.charge_label : ''">{{ c.name }}</span>
                       </inline-edit>
                       <span v-else class="font-medium text-gray-900" :title="c.charge_label || ''">{{ c.name }}</span>
-                      <span v-if="c.company" :class="['inline-flex items-center px-2 py-0.5 rounded-full text-xs whitespace-nowrap', c.kind === 'payroll' ? 'bg-indigo-50 text-indigo-700' : 'bg-gray-100 text-gray-600']">{{ c.company }}</span>
+                      <span v-if="c.company && !isIn(c)" :class="['inline-flex items-center px-2 py-0.5 rounded-full text-xs whitespace-nowrap', c.kind === 'payroll' ? 'bg-indigo-50 text-indigo-700' : 'bg-gray-100 text-gray-600']">{{ c.company }}</span>
+                      <span v-if="isIn(c) && c.projectedShare > 0.001" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs whitespace-nowrap bg-emerald-100 text-emerald-800" :title="payoutTitle(c)">{{ c.projectedShare > 0.999 ? 'Projected' : 'Partly projected' }}</span>
                     </div>
                     <div v-if="c.charge_label" class="text-xs text-gray-400 mt-0.5 truncate max-w-[18rem]" :title="c.charge_label">{{ c.charge_label }}</div>
                   </td>
@@ -266,26 +373,38 @@ export default {
                     <inline-edit v-if="c.kind === 'expense'" :value="c.subcategory_id" :options="subOptionsFor(c)" :display="subName(c)" placeholder="None"
                       :disabled="!subcategories.length" disabled-title="Sub-categories are not set up on this database yet"
                       @save="v => saveField(c, 'subcategory_id', v)"/>
+                    <span v-else-if="isIn(c)" class="text-gray-500">Sales {{ shortDay(c.from) }}{{ c.from !== c.to ? ' to ' + shortDay(c.to) : '' }}</span>
                     <span v-else class="text-gray-400">Salary + employer contributions</span>
                   </td>
                   <td class="px-4 py-3 text-gray-600 whitespace-nowrap">
                     <inline-edit v-if="c.kind === 'expense'" :value="c.recurrence" :options="RECURRENCE_OPTIONS" :display="recurrenceLabel(c.recurrence)" @save="v => saveField(c, 'recurrence', v)"/>
-                    <span v-else>Payroll</span>
+                    <span v-else>{{ kindLabel(c) }}</span>
                   </td>
-                  <td class="px-4 py-3 text-right text-gray-900 tabular-nums">{{ formatCents(c.amount) }}</td>
+                  <td v-if="isIn(c)" class="px-4 py-3 text-right text-emerald-700 font-medium tabular-nums whitespace-nowrap" :title="payoutTitle(c)">+{{ formatCents(c.amount) }}</td>
+                  <td v-else class="px-4 py-3 text-right text-gray-900 tabular-nums whitespace-nowrap">{{ formatCents(c.amount) }}</td>
                   <td class="px-2 py-3 text-right">
-                    <button @click.stop="open(c)" class="text-indigo-600 hover:text-indigo-800 text-xs whitespace-nowrap">{{ c.kind === 'payroll' ? 'Open in Payroll' : 'Open' }}</button>
+                    <button v-if="!isIn(c)" @click.stop="open(c)" class="text-indigo-600 hover:text-indigo-800 text-xs whitespace-nowrap">{{ c.kind === 'payroll' ? 'Open in Payroll' : 'Open' }}</button>
                   </td>
                 </tr>
               </template>
               <tr v-if="!charges.length">
-                <td colspan="7" class="px-4 py-8 text-center text-gray-400">No charges in the {{ periodLabel }}</td>
+                <td colspan="7" class="px-4 py-8 text-center text-gray-400">Nothing in the {{ periodLabel }}</td>
               </tr>
             </tbody>
             <tfoot v-if="charges.length">
-              <tr class="border-t border-gray-200">
-                <td colspan="5" class="px-4 py-3 font-semibold text-gray-900">Total</td>
-                <td class="px-4 py-3 text-right font-semibold text-gray-900 tabular-nums">{{ formatCents(total) }}</td>
+              <tr v-if="totalIn" class="border-t border-gray-200 text-gray-500">
+                <td colspan="5" class="px-4 pt-3">Money in</td>
+                <td class="px-4 pt-3 text-right text-emerald-700 tabular-nums">+{{ formatCents(totalIn) }}</td>
+                <td></td>
+              </tr>
+              <tr :class="totalIn ? 'text-gray-500' : 'border-t border-gray-200 text-gray-500'">
+                <td colspan="5" class="px-4 pt-1">Money out</td>
+                <td class="px-4 pt-1 text-right tabular-nums">{{ formatCents(total) }}</td>
+                <td></td>
+              </tr>
+              <tr class="border-t-2 border-gray-300 bg-gray-50">
+                <td colspan="5" class="px-4 py-3 font-semibold text-gray-900">Net</td>
+                <td :class="['px-4 py-3 text-right font-bold tabular-nums', net >= 0 ? 'text-emerald-700' : 'text-red-700']">{{ net >= 0 ? '+' : '' }}{{ formatCents(net) }}</td>
                 <td></td>
               </tr>
             </tfoot>

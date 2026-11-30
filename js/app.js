@@ -1,7 +1,8 @@
 import { hasCredentials, query } from './db.js';
 import { checkSchema, getSettings, ensureSchemaUpgrades } from './schema.js';
-import { currentMonth, addMonths, setReportingCurrency } from './utils.js';
+import { currentMonth, addMonths, prevMonth, monthLabelFull, setReportingCurrency } from './utils.js';
 import { autoSync } from './profitwell.js';
+import { autoSyncSubscriptions } from './subscriptions.js';
 import { recomputeDaily, recomputeComputedExpenses } from './budget.js';
 import { recordRunwayIfMissing } from './runwayHistory.js';
 
@@ -21,7 +22,8 @@ import PayrollView from './views/Payroll.js';
 import ProfitLossView from './views/ProfitLoss.js';
 import CashFlowView from './views/CashFlow.js';
 import ScenariosView from './views/Scenarios.js';
-import UpcomingChargesView from './views/UpcomingCharges.js';
+import CashCalendarView from './views/CashCalendar.js';
+import FundingView from './views/Funding.js';
 import BankStatementsView from './views/BankStatements.js';
 import AssistantPanel from '../components/AssistantPanel.js';
 import InlineEdit from '../components/InlineEdit.js';
@@ -31,11 +33,13 @@ const routes = [
   { path: '/login', component: LoginView, meta: { public: true } },
   { path: '/', component: DashboardView },
   { path: '/expenses', component: ExpensesView },
-  { path: '/upcoming', component: UpcomingChargesView },
+  { path: '/calendar', component: CashCalendarView },
+  { path: '/upcoming', redirect: '/calendar' },
   { path: '/revenue', component: RevenueView },
   { path: '/payroll', component: PayrollView },
   { path: '/pnl', component: ProfitLossView },
   { path: '/cashflow', component: CashFlowView },
+  { path: '/funding', component: FundingView },
   { path: '/statements', component: BankStatementsView },
   { path: '/scenarios', component: ScenariosView },
   { path: '/settings', component: SettingsView },
@@ -74,7 +78,7 @@ const app = Vue.createApp({
     const scenarios = ref([]);
     const settings = ref(null);
     const toasts = ref([]);
-    // Bumped when ProfitWell data changes, so pages showing MRR reload
+    // Bumped when ProfitWell or subscription data changes, so pages showing MRR or settlements reload
     const mrrVersion = ref(0);
     let toastCounter = 0;
 
@@ -110,6 +114,15 @@ const app = Vue.createApp({
     });
 
     const companyName = computed(() => settings.value?.company_name || 'Vintana');
+
+    // After the 5th, last month should be closed: its bank statements imported and "Last closed month of Actuals" set
+    const closeReminder = computed(() => {
+      if (!settings.value || new Date().getDate() <= 5) return '';
+      const last = prevMonth(currentMonth());
+      const at = settings.value.actuals_through;
+      if (at && at >= last) return '';
+      return `${monthLabelFull(last)} is not closed yet. Import its bank statements for every account, then set "Last closed month of Actuals" to ${monthLabelFull(last)}.`;
+    });
 
     const toast = (message, type = 'success') => {
       const id = ++toastCounter;
@@ -161,6 +174,10 @@ const app = Vue.createApp({
         // ProfitWell is re-read in full once a month, from the 1st. Runs in the background; pages that show MRR
         // reload when it finishes.
         // Formula and budget-line expenses follow customers and months: recomputed after a sync, else once a day
+        // Subscriptions (Paddle, Hotmart, Airwallex) are re-read once a day, also in the background
+        autoSyncSubscriptions(settings.value, toast).then(async synced => {
+          if (synced) { await loadSettings(); mrrVersion.value++; }
+        });
         autoSync(settings.value, toast).then(async synced => {
           if (synced) { loadSettings(); await recomputeComputedExpenses().catch(() => 0); mrrVersion.value++; }
           else if (await recomputeDaily().catch(() => false)) mrrVersion.value++;
@@ -196,7 +213,7 @@ const app = Vue.createApp({
 
     return {
       sidebarCollapsed, isMobile, mobileNavOpen, scenarioId, scenarios, settings,
-      dateRange, rangeIsCustom, setRange, resetRange, isLoggedIn, companyName, toasts, toast,
+      dateRange, rangeIsCustom, setRange, resetRange, isLoggedIn, companyName, closeReminder, toasts, toast,
     };
   },
 });

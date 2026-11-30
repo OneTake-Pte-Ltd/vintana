@@ -79,7 +79,7 @@ export default {
         `You are the financial analysis assistant inside Vintana, the financial planning app of ${s.company_name || 'the company'}.`,
         'The person asking is on the team running the company. They see a page of the app and ask about it.',
         `Today is ${new Date().toISOString().slice(0, 10)}. Amounts are in ${cur}.`,
-        s.actuals_through ? `Months up to ${s.actuals_through} are actuals; later months are forecasts.` : 'No "actuals through" month is set, so treat every month as a forecast unless the page says otherwise.',
+        s.actuals_through ? `Months up to ${s.actuals_through} are actuals; later months are forecasts.` : 'No "Last closed month of Actuals" is set, so treat every month as a forecast unless the page says otherwise.',
         '',
         '<company_context>',
         context || 'No company description has been written yet.',

@@ -1,6 +1,6 @@
 // Computed expenses: an expense whose budget is made of budget lines (fixed amounts and formulas, e.g. DigitalOcean =
 // production droplet + test droplet + internal app + storage per customer) or a single formula. The expense stays one
-// line for bank statements, Upcoming Charges and reports; only its forecast is computed, as the sum of its lines.
+// line for bank statements, the Cash Calendar and reports; only its forecast is computed, as the sum of its lines.
 //
 // The forecast is written into expense_values, from the current month on (or the expense's start month, if later), in
 // every scenario, each with its own customers and payroll. Months with bank-statement actuals are never overwritten,

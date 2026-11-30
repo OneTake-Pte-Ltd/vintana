@@ -24,6 +24,8 @@ const DDL = [
     profitwell_currency TEXT,
     profitwell_last_sync TEXT,
     profitwell_sync_note TEXT,
+    payout_settings   TEXT,
+    subs_sync         TEXT,
     created_at        TEXT DEFAULT (datetime('now')),
     updated_at        TEXT DEFAULT (datetime('now'))
   )`,
@@ -290,6 +292,46 @@ const DDL = [
     PRIMARY KEY (line_id, scenario_id)
   )`,
 
+  // Active subscriptions on Paddle, Hotmart and Airwallex (subscriptions.js), replaced per platform by every sync.
+  // amount: one charge excl. VAT, in cents of the subscription currency (null when unknown: not projected).
+  // interval_unit: 'month' | 'year' | 'week' | 'day' as the platform gives it; dates are YYYY-MM-DD.
+  // ends_on: a scheduled cancellation. updated_at: the platform's, to fetch Paddle amounts only when changed.
+  `CREATE TABLE IF NOT EXISTS sub_subscriptions (
+    platform        TEXT NOT NULL,
+    ext_id          TEXT NOT NULL,
+    status          TEXT,
+    plan            TEXT,
+    currency        TEXT NOT NULL,
+    amount          INTEGER,
+    interval_unit   TEXT NOT NULL,
+    interval_count  INTEGER NOT NULL DEFAULT 1,
+    next_charge_on  TEXT,
+    ends_on         TEXT,
+    updated_at      TEXT,
+    PRIMARY KEY (platform, ext_id)
+  )`,
+
+  // Successful charges since the oldest settlement not yet in a closed month (subscriptions.js): cents excl. VAT,
+  // in the charge currency. Kept in the database and topped up by each sync; older ones are pruned.
+  `CREATE TABLE IF NOT EXISTS sub_charges (
+    platform    TEXT NOT NULL,
+    ext_id      TEXT NOT NULL,
+    charged_on  TEXT NOT NULL,
+    currency    TEXT NOT NULL,
+    amount      INTEGER NOT NULL,
+    PRIMARY KEY (platform, ext_id)
+  )`,
+
+  // Revenue churn per renewal, in %, per platform and billing cycle (monthly, quarterly, yearly). The base scenario
+  // holds the defaults; another scenario's row replaces the base one. Without a row, payouts.js DEFAULT_CHURN.
+  `CREATE TABLE IF NOT EXISTS sub_churn (
+    scenario_id INTEGER NOT NULL REFERENCES scenarios(id) ON DELETE CASCADE,
+    platform    TEXT NOT NULL,
+    cycle       TEXT NOT NULL,
+    rate_pct    REAL NOT NULL,
+    PRIMARY KEY (scenario_id, platform, cycle)
+  )`,
+
   // The base scenario's runway, one figure per day (runwayHistory.js). days: null when the company isn't burning cash.
   `CREATE TABLE IF NOT EXISTS runway_history (
     day         TEXT PRIMARY KEY,
@@ -342,6 +384,8 @@ const ADDED_COLUMNS = {
     profitwell_currency: 'TEXT',
     profitwell_last_sync: 'TEXT',
     profitwell_sync_note: 'TEXT',
+    payout_settings: 'TEXT', // JSON: settlement rule and fees per platform (payouts.js)
+    subs_sync: 'TEXT',       // JSON: last subscription sync per platform (subscriptions.js)
   },
   statement_imports: {
     read_by: 'TEXT',
@@ -362,7 +406,8 @@ const ADDED_COLUMNS = {
 };
 
 const ADDED_TABLES = ['expense_subcategories', 'bank_accounts', 'bank_balances', 'statement_imports', 'statement_drafts', 'bank_transactions', 'fx_rates', 'live_balances', 'expense_budget_lines',
-  'product_families', 'product_lines', 'pw_plans', 'pw_mrr', 'line_growth', 'runway_history'];
+  'product_families', 'product_lines', 'pw_plans', 'pw_mrr', 'line_growth', 'runway_history',
+  'sub_subscriptions', 'sub_charges', 'sub_churn'];
 
 // Changes whenever the lists above change, so new upgrades run once on every database, then never again
 const UPGRADES_SIGNATURE = JSON.stringify([ADDED_TABLES, Object.entries(ADDED_COLUMNS).map(([t, c]) => [t, Object.keys(c)])]);
@@ -439,7 +484,7 @@ export async function ensureSchemaUpgrades() {
 export async function resetAllData() {
   const tables = [
     'bank_transactions', 'statement_imports', 'bank_balances', 'bank_accounts', 'fx_rates', 'runway_history',
-    'line_growth', 'pw_mrr', 'pw_plans', 'product_lines', 'product_families',
+    'sub_subscriptions', 'sub_charges', 'sub_churn', 'line_growth', 'pw_mrr', 'pw_plans', 'product_lines', 'product_families',
     'funding_events', 'cash_actuals', 'scenario_employees',
     'employee_overrides', 'employees', 'revenue_values',
     'revenue_products', 'expense_values', 'expense_items',
@@ -461,13 +506,15 @@ export async function getSettings() {
 export async function updateSettings(fields) {
   const allowed = ['company_name', 'currency', 'fiscal_year_start', 'actuals_through', 'dept_mapping',
     'assistant_relay_url', 'assistant_model', 'company_context', 'payroll_pay_day',
-    'assistant_provider', 'assistant_openai_model', 'profitwell_currency', 'profitwell_last_sync', 'profitwell_sync_note'];
+    'assistant_provider', 'assistant_openai_model', 'profitwell_currency', 'profitwell_last_sync', 'profitwell_sync_note',
+    'payout_settings', 'subs_sync'];
   const sets = [];
   const args = [];
   for (const key of allowed) {
     if (key in fields) {
       sets.push(`${key} = ?`);
-      args.push(key === 'dept_mapping' ? JSON.stringify(fields[key]) : fields[key]);
+      const v = fields[key];
+      args.push(['dept_mapping', 'payout_settings', 'subs_sync'].includes(key) && v !== null && typeof v === 'object' ? JSON.stringify(v) : v);
     }
   }
   if (sets.length === 0) return;
