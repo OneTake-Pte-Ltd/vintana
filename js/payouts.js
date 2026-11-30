@@ -178,16 +178,18 @@ const addInterval = (iso, iv, k) => (iv.months ? addMonthsKeepDay(iso, iv.months
 
 // Future charges of active subscriptions from `from` to `until` (inclusive). Each renewal is weighted by the
 // probability the customer is still subscribed: survival^1 at the next renewal, survival^2 at the one after...
-// A renewal date already past (the data is a few days old) counts on `from`. Subscriptions stop at `ends_on`.
+// A renewal date already past (the data is a few days old) counts on `from`. Subscriptions stop at `ends_on`, and
+// after `remaining_cycles` charges when they were sold for a fixed number of cycles.
 // subs: [{ platform, ext_id, currency, amount (cents excl. VAT), interval_unit, interval_count, plan, next_charge_on,
-// ends_on }]; churn: { platform: { monthly, quarterly, yearly } } in %.
+// ends_on, remaining_cycles }]; churn: { platform: { monthly, quarterly, yearly } } in %.
 export function projectCharges(subs, churn, from, until) {
   const out = [];
   for (const s of subs) {
-    if (!(s.amount > 0) || !s.next_charge_on) continue;
+    if (!(s.amount > 0) || !s.currency || !s.next_charge_on) continue;
     const iv = normaliseInterval(s.interval_unit, s.interval_count, s.plan);
     const survival = renewalSurvival(iv, churn?.[s.platform]);
-    for (let k = 0; k < 600; k++) {
+    const maxCharges = Number.isFinite(s.remaining_cycles) && s.remaining_cycles !== null ? s.remaining_cycles : 600;
+    for (let k = 0; k < Math.min(600, maxCharges); k++) {
       let date = addInterval(s.next_charge_on, iv, k);
       if (date > until) break;
       if (s.ends_on && date >= s.ends_on) break;
