@@ -340,7 +340,7 @@ export default {
     <!-- Projected cash balance, with the subscription settlements of each forecast month -->
     <div class="bg-white rounded-xl border border-gray-200 p-5">
       <h2 class="text-sm font-semibold text-gray-700 mb-1">Projected Cash Balance</h2>
-      <p class="text-xs text-gray-400 mb-4">{{ settledRows ? 'Months after the last closed month count the settlements expected from Paddle, Hotmart and Airwallex (see the Cash Calendar) instead of MRR.' : 'Forecast months use MRR. Set up the subscription platforms in Settings to use their expected settlements instead.' }}</p>
+      <p class="text-xs text-gray-400 mb-4">{{ settledRows ? 'Months after the last closed month count the settlements expected from Paddle, Hotmart and Airwallex (see the Cash Calendar).' : 'Forecast months use MRR. Set up the subscription platforms in Settings to use their expected settlements instead.' }}</p>
       <div style="height: 300px"><canvas ref="chartRef" role="img" aria-label="Projected cash balance by month"></canvas></div>
       <p v-if="waterfall.length === 0" class="text-sm text-gray-400 text-center py-8">No data for this period</p>
       <p v-for="e in (subscriptionCash && subscriptionCash.fxErrors) || []" :key="e" class="text-xs text-red-600 mt-2">{{ e }}</p>
