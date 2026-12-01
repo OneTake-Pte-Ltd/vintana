@@ -1081,8 +1081,12 @@ async function profitwellRow(id: string) {
     ? await getJson(`${AIRWALLEX_URL}/api/v1/billing/invoices/${encodeURIComponent(sub.latest_invoice_id)}`, headers, AIRWALLEX_CALLS.invoice)
     : null;
   const { name, tried } = await awxPriceName(sub, newer, headers);
-  const unit = String(sub?.recurring?.period_unit || '').toUpperCase(), period = num(sub?.recurring?.period);
-  const interval = period === 1 && unit === 'YEAR' ? 'year' : period === 1 && unit === 'MONTH' ? 'month' : null;
+  // ProfitWell only takes monthly and yearly plans: whole years stay yearly, anything else becomes its monthly
+  // equivalent from the cycle's real length (299 € every 90 days = 299 × 365 / 12 / 90 ≈ 101.05 € a month)
+  const unit = String(sub?.recurring?.period_unit || '').toUpperCase(), period = num(sub?.recurring?.period) || 0;
+  const cycleDays = unit === 'DAY' ? period : unit === 'WEEK' ? period * 7 : null;
+  const interval = unit === 'YEAR' ? 'year' : unit === 'MONTH' || cycleDays ? 'month' : null;
+  const perInterval = unit === 'YEAR' || unit === 'MONTH' ? period : cycleDays ? cycleDays * 12 / 365 : 0; // cycles of `interval` per charge
   const startIso = isoOrNull(sub.created_at) || isoOrNull(sub.current_period_start_at);
   const amount = invoiceAmount(invoice);
   const email = String(customer?.email || '').trim().toLowerCase();
@@ -1090,7 +1094,7 @@ async function profitwellRow(id: string) {
   if (sub.status !== 'ACTIVE') problems.push(`status ${sub.status}`);
   if (!email) problems.push('no customer email' + (customer?.error ? ` (${customer.error})` : !billingCustomerId && newer?.error ? ` (${newer.error})` : ''));
   if (!name) problems.push('price name not found (' + tried.join('; ') + ')');
-  if (!interval) problems.push(`billing cycle ${period} ${unit} is neither monthly nor yearly`);
+  if (!interval || !(perInterval > 0)) problems.push(`billing cycle ${period} ${unit} can't be converted`);
   if (!(amount && amount > 0)) problems.push('no amount on the latest invoice');
   if (!startIso) problems.push('no start date');
   const existing: { found: boolean; user_id?: string; error?: string } = email ? await pwCustomerByEmail(email) : { found: false };
@@ -1098,7 +1102,8 @@ async function profitwellRow(id: string) {
   if (existing.error) problems.push(existing.error);
   return {
     id, email, plan: name, interval, currency: String(invoice?.currency || '').toLowerCase(),
-    value: amount ? Math.round(amount * 100) : null, start: startIso, existing, problems,
+    value: amount && perInterval > 0 ? Math.round(amount * 100 / perInterval) : null, start: startIso, existing, problems,
+    charge: amount ? { amount: Math.round(amount * 100), cycle: `${period} ${unit.toLowerCase()}${period === 1 ? '' : 's'}` } : null,
   };
 }
 
