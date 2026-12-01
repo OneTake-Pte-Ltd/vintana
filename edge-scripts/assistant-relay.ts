@@ -1057,7 +1057,17 @@ async function pwCustomerByEmail(email: string) {
   const data = await r.json().catch(() => null);
   const list = Array.isArray(data) ? data : Array.isArray(data?.customers) ? data.customers : Array.isArray(data?.data) ? data.data : data ? [data] : [];
   const c = list.find((x: any) => x && (x.user_id || x.id || x.customer_id));
-  return c ? { found: true, user_id: String(c.user_id || c.id || c.customer_id) } : { found: false };
+  if (!c) return { found: false };
+  const field = c.user_id ? 'user_id' : c.id ? 'id' : 'customer_id';
+  // How the answer looked (field names only), to check that the id really is ProfitWell's user_id
+  return { found: true, user_id: String(c[field]), matched: field, keys: Object.keys(c).slice(0, 30),
+    answer: Array.isArray(data) ? 'list' : Object.keys(data || {}).slice(0, 10).join(', ') };
+}
+
+// ProfitWell's answer to a refused call, as it sent it (its errors are often per field, e.g. {"plan_id": ["..."]})
+async function pwError(r: Response) {
+  const text = (await r.text().catch(() => '')).trim();
+  return `ProfitWell, create subscription (HTTP ${r.status}): ${text ? text.slice(0, 500) : 'no details'}`;
 }
 
 // Customers whose Airwallex subscription was already entered by hand in ProfitWell: never sent again
@@ -1101,7 +1111,7 @@ async function profitwellRow(id: string) {
   if (!interval || !(perInterval > 0)) problems.push(`billing cycle ${period} ${unit} can't be converted`);
   if (!(amount && amount > 0)) problems.push('no amount on the latest invoice');
   if (!startIso) problems.push('no start date');
-  const existing: { found: boolean; user_id?: string; error?: string } = email ? await pwCustomerByEmail(email) : { found: false };
+  const existing: { found: boolean; user_id?: string; error?: string; matched?: string; keys?: string[]; answer?: string } = email ? await pwCustomerByEmail(email) : { found: false };
   // Without a sure answer, adding could create a second customer for someone ProfitWell already has
   if (existing.error) problems.push(existing.error);
   return {
@@ -1130,7 +1140,7 @@ async function handleProfitwellAirwallex(body: any, origin: string | null) {
       if (row.existing.found) payload.user_id = row.existing.user_id; else payload.user_alias = row.email;
       // One call at a time: ProfitWell asks to wait for each answer before adding another subscription to a user
       const r = await fetch(`${PROFITWELL_API}/subscriptions/`, { method: 'POST', headers: pwHeaders(), body: JSON.stringify(payload) });
-      results.push(r.ok ? { ...row, result: 'added' } : { ...row, result: 'error', error: `ProfitWell, create subscription: ${await errorMessage(r, 'ProfitWell')} (HTTP ${r.status})` });
+      results.push(r.ok ? { ...row, result: 'added' } : { ...row, result: 'error', error: await pwError(r), sent: { ...payload, email: undefined } });
     } catch (e) {
       results.push({ id, result: 'error', error: (e as Error).message || 'could not be reached', problems: [] });
     }
