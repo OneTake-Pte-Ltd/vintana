@@ -197,7 +197,8 @@ export function projectCharges(subs, churn, from, until) {
 }
 
 // Groups charges into settlements: [{ platform, currency, nominal, date (arrival), month, gross (cents, in the
-// charge currency), count (weighted number of sales), actual (gross of charges already made), from, to }]
+// charge currency), count (weighted number of sales), actual (gross of charges already made), from, to, fee }].
+// A charge with its own `fee` (Paddle, in its payout currency) adds it to the settlement's `fee`.
 export function groupSettlements(charges, settings) {
   const map = new Map();
   for (const c of charges) {
@@ -209,22 +210,24 @@ export function groupSettlements(charges, settings) {
     if (!p) {
       const date = nextBusinessDay(nominal);
       const w = settlementWindow(cfg, nominal);
-      p = { platform: c.platform, currency: c.currency, nominal, date, month: monthOfDay(date), gross: 0, count: 0, actual: 0, from: w.from, to: w.to };
+      p = { platform: c.platform, currency: c.currency, nominal, date, month: monthOfDay(date), gross: 0, count: 0, actual: 0, from: w.from, to: w.to, fee: null };
       map.set(key, p);
     }
     const weight = c.weight ?? 1;
     p.gross += c.amount * weight;
     p.count += weight;
+    if (c.fee != null) p.fee = (p.fee || 0) + c.fee * weight;
     if (!c.projected) p.actual += c.amount;
   }
   return [...map.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) || a.platform.localeCompare(b.platform));
 }
 
 // Fees and net amount of a settlement, in reporting-currency cents. `rate`: 1 unit of the settlement currency in
-// the reporting currency; `eurRate`: 1 EUR in the reporting currency (the fixed fee is in EUR).
+// the reporting currency; `eurRate`: 1 EUR in the reporting currency (the fixed fee is in EUR). A settlement whose
+// charges carry their fee (Paddle) uses it; otherwise the platform's fee rule.
 export function settle(p, cfg, rate, eurRate) {
   const gross = Math.round(p.gross * rate);
-  const fees = Math.round(p.gross * rate * cfg.pct / 100 + p.count * cfg.fixed * 100 * eurRate);
+  const fees = p.fee != null ? Math.round(p.fee * rate) : Math.round(p.gross * rate * cfg.pct / 100 + p.count * cfg.fixed * 100 * eurRate);
   return { ...p, grossReporting: gross, fees, net: gross - fees };
 }
 
