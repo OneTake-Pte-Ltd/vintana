@@ -11,7 +11,7 @@ import { getRate } from './bank.js';
 import { currentMonth, nextMonth, addMonths } from './utils.js';
 import {
   PLATFORMS, PLATFORM_LABELS, CYCLES, DEFAULT_CHURN, payoutSettings, chargesNeededFrom, projectCharges, groupSettlements,
-  settle, addDays, localToday, dayToDate,
+  settle, addDays, localToday, dayToDate, settlementDay,
 } from './payouts.js';
 
 const DEFAULT_RELAY_URL = 'https://assistant.vintana.onetake.ai';
@@ -330,6 +330,28 @@ export async function loadUpcomingPayouts(scenarioId, days, settings = null) {
   const until = addDays(today, days);
   const { payouts, synced } = await loadSubscriptionCash(scenarioId, until, settings);
   return { synced, payouts: payouts.filter(p => p.date >= today).map(payoutLine) };
+}
+
+// The sales behind a settlement line (payoutLine), to check them against the platform's own statement: each charge
+// already made, with its id on the platform, its amount excl. VAT in the customer's currency, that amount in the
+// reporting currency and the fee Vintana deducts for it; plus the share of the line that is projected renewals.
+// Amounts in cents. { rows: [{ id, date, amount, reporting, fee }], currency, rate, pct, fixed, projected }
+export async function settlementDetail(line, settingsArg = null) {
+  const settings = settingsArg || await getSettings();
+  const cfg = payoutSettings(settings?.payout_settings)[line.platform];
+  const charges = await query(`SELECT ext_id AS id, charged_on AS date, amount FROM sub_charges
+    WHERE platform = ? AND currency = ? AND charged_on >= ? AND charged_on <= ? ORDER BY charged_on, ext_id`,
+    [line.platform, line.currency, addDays(line.from, -10), addDays(line.to, 10)]);
+  const mine = charges.filter(c => settlementDay(cfg, c.date) === line.nominal);
+  const cm = currentMonth();
+  const month = line.month > cm ? cm : line.month; // the rate the line itself was converted at
+  const [rate, eur] = await Promise.all([getRate(month, line.currency), getRate(month, 'EUR')]);
+  const rows = mine.map(c => {
+    const reporting = Math.round(c.amount * rate);
+    return { ...c, reporting, fee: Math.round(c.amount * rate * cfg.pct / 100 + cfg.fixed * 100 * eur) };
+  });
+  const actual = rows.reduce((s, r) => s + r.reporting, 0);
+  return { rows, currency: line.currency, rate, pct: cfg.pct, fixed: cfg.fixed, projected: Math.max(0, (line.gross || 0) - actual) };
 }
 
 // A settlement as a line of the Cash Calendar: money in, so kind 'payout'

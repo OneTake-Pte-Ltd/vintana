@@ -7,7 +7,7 @@ import {
 import {
   loadCategoryLookups, categoryOptions, subcategoryOptions, RECURRENCE_OPTIONS, recurrenceLabel, updateExpenseField,
 } from '../expenses.js';
-import { loadSubscriptionCash, payoutLine } from '../subscriptions.js';
+import { loadSubscriptionCash, payoutLine, settlementDetail } from '../subscriptions.js';
 import { PLATFORMS, PLATFORM_LABELS, localToday, daysInMonth } from '../payouts.js';
 
 const CHART_MONTHS = 12;
@@ -211,8 +211,24 @@ export default {
     });
 
     // --- Opening and editing ---
+    // A settlement: the sales behind it, to check against the platform's statement
+    const detail = ref(null); // { line, loading, rows, ... }
+    const openSettlement = async c => {
+      detail.value = { line: c, loading: true };
+      try {
+        detail.value = { line: c, loading: false, ...await settlementDetail(c, settings.value) };
+      } catch (e) {
+        detail.value = null;
+        toast('Could not load the sales: ' + e.message, 'error');
+      }
+    };
+    const money = (cents, cur) => formatCents(cents, cur);
+    const detailTotals = computed(() => {
+      const rows = detail.value?.rows || [];
+      return { amount: rows.reduce((s, r) => s + r.amount, 0), reporting: rows.reduce((s, r) => s + r.reporting, 0), fee: rows.reduce((s, r) => s + r.fee, 0) };
+    });
     const open = c => {
-      if (isIn(c)) return;
+      if (isIn(c)) { openSettlement(c); return; }
       if (c.kind === 'expense') { modalItemId.value = c.id; return; }
       const e = c.employee;
       router.push({ path: '/payroll', query: { edit: e._source === 'scenario' ? 's' + e._scenarioEmployeeId : String(e.id) } });
@@ -253,7 +269,7 @@ export default {
 
     return {
       chartRef, chartTotal, CHART_MONTHS, WINDOWS, win, days, windowLabel, periodLabel, includePayroll, includePayouts, payoutsSynced, loading, charges, groups, total, totalIn, net,
-      payrollTotal, nextCharge, nextPayout, undated, isIn, payoutTitle, shortDay,
+      payrollTotal, nextCharge, nextPayout, undated, isIn, payoutTitle, shortDay, detail, detailTotals, money,
       columns, sortCol, sortAsc, toggleSort, modalItemId, categories, subcategories, catOptions, subOptionsFor, subName,
       open, saveField, load, RECURRENCE_OPTIONS, formatCents, monthLabelFull, fmtDate, daysAway, kindLabel, recurrenceLabel,
     };
@@ -347,7 +363,7 @@ export default {
                   </td>
                   <td></td>
                 </tr>
-                <tr v-for="c in g.charges" :key="c.key" @click="open(c)" :class="['border-b border-gray-100', isIn(c) ? 'bg-emerald-50/40' : 'hover:bg-gray-50 cursor-pointer']">
+                <tr v-for="c in g.charges" :key="c.key" @click="open(c)" :class="['border-b border-gray-100 cursor-pointer', isIn(c) ? 'bg-emerald-50/40 hover:bg-emerald-50' : 'hover:bg-gray-50']">
                   <td class="sticky-col px-4 py-3 whitespace-nowrap">
                     <div class="text-gray-900">{{ fmtDate(c.date) }}</div>
                     <div class="text-xs text-gray-400">{{ daysAway(c.date) }}</div>
@@ -384,7 +400,7 @@ export default {
                   <td v-if="isIn(c)" class="px-4 py-3 text-right text-emerald-700 font-medium tabular-nums whitespace-nowrap" :title="payoutTitle(c)">+{{ formatCents(c.amount) }}</td>
                   <td v-else class="px-4 py-3 text-right text-gray-900 tabular-nums whitespace-nowrap">{{ formatCents(c.amount) }}</td>
                   <td class="px-2 py-3 text-right">
-                    <button v-if="!isIn(c)" @click.stop="open(c)" class="text-indigo-600 hover:text-indigo-800 text-xs whitespace-nowrap">{{ c.kind === 'payroll' ? 'Open in Payroll' : 'Open' }}</button>
+                    <button @click.stop="open(c)" class="text-indigo-600 hover:text-indigo-800 text-xs whitespace-nowrap">{{ isIn(c) ? 'Sales' : c.kind === 'payroll' ? 'Open in Payroll' : 'Open' }}</button>
                   </td>
                 </tr>
               </template>
@@ -420,6 +436,58 @@ export default {
           <p v-if="undated['no month']">{{ undated['no month'] }} one-time expense{{ undated['no month'] !== 1 ? 's have' : ' has' }} no month.</p>
         </div>
       </template>
+
+      <!-- The sales behind a settlement -->
+      <div v-if="detail" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 md:p-4" @click.self="detail = null" @keydown.esc="detail = null">
+        <div class="bg-white rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-4 md:p-6" role="dialog" aria-modal="true" aria-labelledby="settlement-title">
+          <h3 id="settlement-title" class="text-lg font-semibold text-gray-900">{{ detail.line.name }}, {{ fmtDate(detail.line.date) }}</h3>
+          <p class="text-sm text-gray-500 mt-1 mb-4">Sales charged {{ shortDay(detail.line.from) }} to {{ shortDay(detail.line.to) }} in {{ detail.line.currency }}, as downloaded from {{ detail.line.company }}. Search an id in {{ detail.line.company }} to compare a sale with its statement.</p>
+          <div v-if="detail.loading" class="py-8 text-center text-gray-400">Loading...</div>
+          <template v-else>
+            <div class="overflow-x-auto border border-gray-200 rounded-lg">
+              <table class="w-full text-sm">
+                <thead>
+                  <tr class="bg-gray-50 text-left text-xs text-gray-500 uppercase">
+                    <th class="px-3 py-2 font-medium">Date</th>
+                    <th class="px-3 py-2 font-medium">{{ detail.line.company }} id</th>
+                    <th class="px-3 py-2 font-medium text-right">Excl. VAT</th>
+                    <th v-if="detail.currency !== 'EUR'" class="px-3 py-2 font-medium text-right">In EUR</th>
+                    <th class="px-3 py-2 font-medium text-right">Fee</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                  <tr v-for="r in detail.rows" :key="r.id">
+                    <td class="px-3 py-1.5 whitespace-nowrap text-gray-700">{{ shortDay(r.date) }}</td>
+                    <td class="px-3 py-1.5 font-mono text-xs text-gray-600 select-all">{{ r.id }}</td>
+                    <td class="px-3 py-1.5 text-right tabular-nums">{{ money(r.amount, detail.currency) }}</td>
+                    <td v-if="detail.currency !== 'EUR'" class="px-3 py-1.5 text-right tabular-nums">{{ formatCents(r.reporting) }}</td>
+                    <td class="px-3 py-1.5 text-right tabular-nums text-gray-500">{{ formatCents(r.fee) }}</td>
+                  </tr>
+                  <tr v-if="!detail.rows.length"><td colspan="5" class="px-3 py-6 text-center text-gray-400">No sale downloaded for these dates.</td></tr>
+                </tbody>
+                <tfoot v-if="detail.rows.length">
+                  <tr class="border-t border-gray-200 font-semibold">
+                    <td class="px-3 py-2" colspan="2">{{ detail.rows.length }} sale{{ detail.rows.length !== 1 ? 's' : '' }}</td>
+                    <td class="px-3 py-2 text-right tabular-nums">{{ money(detailTotals.amount, detail.currency) }}</td>
+                    <td v-if="detail.currency !== 'EUR'" class="px-3 py-2 text-right tabular-nums">{{ formatCents(detailTotals.reporting) }}</td>
+                    <td class="px-3 py-2 text-right tabular-nums">{{ formatCents(detailTotals.fee) }}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+            <ul class="mt-3 space-y-1 text-xs text-gray-500">
+              <li>Amount of each sale: what the customer paid after discounts, excluding VAT.</li>
+              <li v-if="detail.currency !== 'EUR'">Converted at 1 {{ detail.currency }} = {{ detail.rate.toFixed(4) }} EUR (European Central Bank).</li>
+              <li>Fee deducted by Vintana: {{ detail.pct }}% + {{ formatCents(Math.round(detail.fixed * 100), 'EUR') }} per sale (Settings > Subscription platforms), not the fee {{ detail.line.company }} actually charges.</li>
+              <li v-if="detail.projected > 0">Plus {{ formatCents(detail.projected) }} of renewals not charged yet, estimated from active subscriptions.</li>
+              <li class="text-gray-700">Expected: {{ formatCents(detail.line.gross) }} minus {{ formatCents(detail.line.fees) }} fees = <strong>{{ formatCents(detail.line.amount) }}</strong>.</li>
+            </ul>
+          </template>
+          <div class="flex justify-end mt-5">
+            <button @click="detail = null" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Close</button>
+          </div>
+        </div>
+      </div>
 
       <expense-modal v-if="modalItemId !== null" :item-id="modalItemId" :categories="categories" :subcategories="subcategories"
         @close="modalItemId = null" @saved="load" @lookups-changed="load"/>
