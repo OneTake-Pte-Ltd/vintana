@@ -1013,13 +1013,11 @@ async function awxGet(path: string, headers: Record<string, string>, who: string
 
 // The plan's price name: from the subscription's items if it has any, else from its latest invoice's line items;
 // the line with the highest amount (the others are 0 € bonuses). The price is read when only its id is known.
-async function awxPriceName(sub: any, headers: Record<string, string>) {
+async function awxPriceName(sub: any, newer: any, headers: Record<string, string>) {
   const tried: string[] = [];
   let lines: any[] = sub.items || sub.line_items || sub.subscription_items || [];
   if (!lines.length) {
     // The newer API version lists a subscription's items
-    const newer = await getJson(`${AIRWALLEX_URL}/api/v1/billing/subscriptions/${encodeURIComponent(sub.id)}`, { ...headers, 'x-api-version': AIRWALLEX_NEWER_VERSION },
-      `Airwallex, subscription (API version ${AIRWALLEX_NEWER_VERSION})`).catch((e: Error) => ({ error: e.message }));
     lines = newer?.items || newer?.line_items || newer?.subscription_items || [];
     if (newer?.error) tried.push(newer.error);
     else if (!lines.length) tried.push(`subscription (API version ${AIRWALLEX_NEWER_VERSION}): no items (keys ${Object.keys(newer || {}).join(', ')})`);
@@ -1065,13 +1063,24 @@ async function pwCustomerByEmail(email: string) {
 async function profitwellRow(id: string) {
   const headers = await airwallexHeaders();
   const sub = await getJson(`${AIRWALLEX_URL}/api/v1/billing/subscriptions/${encodeURIComponent(id)}`, headers, AIRWALLEX_CALLS.subscriptions);
-  const customer = sub.customer_id
-    ? await awxGet(`/api/v1/billing/billing_customers/${encodeURIComponent(sub.customer_id)}`, headers, 'Airwallex, billing customer (needs Billing > Customers: read)')
-    : null;
+  // The same subscription in the newer API version: it names the billing customer (bcus_...) and lists the items.
+  // The account's default version gives an older kind of customer id, which the billing customers endpoint refuses.
+  const newer = await getJson(`${AIRWALLEX_URL}/api/v1/billing/subscriptions/${encodeURIComponent(id)}`, { ...headers, 'x-api-version': AIRWALLEX_NEWER_VERSION },
+    `Airwallex, subscription (API version ${AIRWALLEX_NEWER_VERSION})`).catch((e: Error) => ({ error: e.message }));
+  const billingCustomerId = [newer?.billing_customer_id, newer?.customer_id, sub.billing_customer_id, sub.customer_id]
+    .map(v => (v ? String(v) : '')).find(v => v.startsWith('bcus_'));
+  let customer: any = null;
+  if (billingCustomerId) {
+    customer = await awxGet(`/api/v1/billing/billing_customers/${encodeURIComponent(billingCustomerId)}`, headers, 'Airwallex, billing customer (needs Billing > Customers: read)');
+  } else if (sub.customer_id) {
+    // Older customer record (Payments customers)
+    customer = await getJson(`${AIRWALLEX_URL}/api/v1/pa/customers/${encodeURIComponent(sub.customer_id)}`, headers, 'Airwallex, customer (needs Payments > Customers: read)')
+      .catch((e: Error) => ({ error: e.message }));
+  }
   const invoice = sub.latest_invoice_id
     ? await getJson(`${AIRWALLEX_URL}/api/v1/billing/invoices/${encodeURIComponent(sub.latest_invoice_id)}`, headers, AIRWALLEX_CALLS.invoice)
     : null;
-  const { name, tried } = await awxPriceName(sub, headers);
+  const { name, tried } = await awxPriceName(sub, newer, headers);
   const unit = String(sub?.recurring?.period_unit || '').toUpperCase(), period = num(sub?.recurring?.period);
   const interval = period === 1 && unit === 'YEAR' ? 'year' : period === 1 && unit === 'MONTH' ? 'month' : null;
   const startIso = isoOrNull(sub.created_at) || isoOrNull(sub.current_period_start_at);
@@ -1079,7 +1088,7 @@ async function profitwellRow(id: string) {
   const email = String(customer?.email || '').trim().toLowerCase();
   const problems = [];
   if (sub.status !== 'ACTIVE') problems.push(`status ${sub.status}`);
-  if (!email) problems.push('no customer email');
+  if (!email) problems.push('no customer email' + (customer?.error ? ` (${customer.error})` : !billingCustomerId && newer?.error ? ` (${newer.error})` : ''));
   if (!name) problems.push('price name not found (' + tried.join('; ') + ')');
   if (!interval) problems.push(`billing cycle ${period} ${unit} is neither monthly nor yearly`);
   if (!(amount && amount > 0)) problems.push('no amount on the latest invoice');
