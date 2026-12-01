@@ -64,14 +64,56 @@ export async function loadBudgetLines() {
   }
 }
 
-// Replaces an expense's budget lines. lines: [{ name, amount (cents) | formula }]
+// Replaces an expense's budget lines. lines: [{ name, amount (cents) | formula, charge_label?, and for a line with its
+// own billing schedule: recurrence, renewal_day, start_month, end_month, billing_threshold (cents) }]
 export async function saveBudgetLines(itemId, lines) {
+  await batch(budgetLineStatements(itemId, lines));
+}
+
+// The statements that replace an expense's budget lines (saveBudgetLines), to run in a batch or a transaction
+export function budgetLineStatements(itemId, lines) {
   const stmts = [{ sql: 'DELETE FROM expense_budget_lines WHERE expense_item_id = ?', args: [itemId] }];
-  lines.forEach((l, i) => stmts.push({
-    sql: 'INSERT INTO expense_budget_lines (expense_item_id, name, amount, formula, sort_order) VALUES (?,?,?,?,?)',
-    args: [itemId, l.name.trim(), l.formula ? null : Math.round(l.amount || 0), l.formula ? l.formula.trim() : null, i],
-  }));
-  await batch(stmts);
+  lines.forEach((l, i) => {
+    const own = hasOwnSchedule(l);
+    stmts.push({
+      sql: `INSERT INTO expense_budget_lines (expense_item_id, name, amount, formula, sort_order,
+        recurrence, renewal_day, start_month, end_month, billing_threshold, charge_label) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      args: [itemId, l.name.trim(), l.formula ? null : Math.round(l.amount || 0), l.formula ? l.formula.trim() : null, i,
+        own ? l.recurrence : null, own ? l.renewal_day || null : null, own ? l.start_month || null : null,
+        own ? l.end_month || null : null, own && l.recurrence === 'threshold' && l.billing_threshold > 0 ? Math.round(l.billing_threshold) : null,
+        l.charge_label || null],
+    });
+  });
+  return stmts;
+}
+
+// --- Budget lines with their own billing schedule ---
+// An expense made by merging several expenses from one company keeps one line per original expense, each billed on
+// its own schedule (e.g. Anthropic: Claude.ai monthly on the 21st, the API each time spend reaches 15.00). The expense
+// stays one line for bank statements and reports; its forecast is the sum of each line's monthly share, and the Cash
+// Calendar shows each line's charges on their own dates (charges.js).
+
+// True when a line is billed on its own schedule rather than its expense's
+export const hasOwnSchedule = line => !!(line && line.recurrence);
+export const hasLineSchedules = lines => !!(lines && lines.some(hasOwnSchedule));
+
+// The schedule a line is billed on: its own, else its expense's
+export function lineSchedule(item, line) {
+  const src = hasOwnSchedule(line) ? line : item;
+  return {
+    recurrence: src.recurrence, renewal_day: src.renewal_day ?? null, start_month: src.start_month ?? null,
+    end_month: src.end_month ?? null, billing_threshold: src.billing_threshold ?? null,
+  };
+}
+
+// A line's share of a month, in cents: one charge spread over the months it covers (a one-time line: its whole amount
+// in its month), 0 outside the line's period
+export function lineMonthlyValue(item, line, ctx, month) {
+  const s = lineSchedule(item, line);
+  if ((s.start_month && month < s.start_month) || (s.end_month && month > s.end_month)) return 0;
+  const charge = lineAmount(line, ctx);
+  if (s.recurrence === 'one_time') return month === s.start_month ? charge : 0;
+  return monthlyShare(charge, s.recurrence);
 }
 
 export const isComputed = (item, lines) => !!((item.formula && item.formula.trim()) || (lines && lines.length));
@@ -105,10 +147,18 @@ export async function recomputeComputedExpenses(itemIds = null) {
       stmts.push({ sql: 'DELETE FROM expense_values WHERE expense_item_id = ? AND scenario_id = ? AND is_actual = 0 AND month >= ?',
         args: [it.id, sc.id, from] });
       if (end < from) continue;
+      const lines = linesBy[it.id];
+      const scheduled = hasLineSchedules(lines);
       for (const m of generateMonthRange(from, end)) {
-        if (it.recurrence === 'one_time' && m !== it.start_month) continue;
-        const charge = chargeFor(it, linesBy[it.id], ctxs[m] || {});
-        const value = it.recurrence === 'one_time' ? charge : monthlyShare(charge, it.recurrence);
+        let value;
+        if (scheduled) {
+          // Each line on its own schedule (or the expense's)
+          value = lines.reduce((s, l) => s + lineMonthlyValue(it, l, ctxs[m] || {}, m), 0);
+        } else {
+          if (it.recurrence === 'one_time' && m !== it.start_month) continue;
+          const charge = chargeFor(it, lines, ctxs[m] || {});
+          value = it.recurrence === 'one_time' ? charge : monthlyShare(charge, it.recurrence);
+        }
         stmts.push({ sql: 'INSERT OR IGNORE INTO expense_values (expense_item_id, scenario_id, month, amount, is_actual) VALUES (?,?,?,?,0)',
           args: [it.id, sc.id, m, value] });
       }

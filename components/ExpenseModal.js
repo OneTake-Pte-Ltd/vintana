@@ -4,7 +4,7 @@ import {
   monthLabel, generateMonthRange, currentMonth, chargeFromMonthly, formatCents, monthlyShare, expenseMonthlyValues, forecastEnd, MULTI_CHARGE,
 } from '../js/utils.js';
 import { subcategoryOptions, respreadExpense, applyExpensePeriod } from '../js/expenses.js';
-import { formulaContexts, variablesOf, loadBudgetLines, saveBudgetLines, recomputeComputedExpenses } from '../js/budget.js';
+import { formulaContexts, variablesOf, loadBudgetLines, saveBudgetLines, recomputeComputedExpenses, hasOwnSchedule } from '../js/budget.js';
 import { evalFormulaExact, formulaProblem } from '../js/formula.js';
 
 const INPUT = 'w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500';
@@ -110,7 +110,9 @@ export default {
     // --- Formula and budget lines: computed from this month's customers, MRR and payroll (budget.js) ---
     const formulaCtx = ref(null); // null until loaded; formulas are then checked against its names
     const formulaVars = computed(() => variablesOf(formulaCtx.value || {}));
-    const budgetLines = ref([]); // [{ name, kind: 'amount' | 'formula', amount (text), formula }]
+    // [{ name, kind: 'amount' | 'formula', amount (text), formula, charge_label, own (billed on its own schedule),
+    //    recurrence, renewal_day, start_month, end_month, billing_threshold (text) }]
+    const budgetLines = ref([]);
     const showProblems = ref(false);
     const evalNow = formula => Math.round(evalFormulaExact(formula, formulaCtx.value || {}) * 100);
     const lineNow = l => (l.kind === 'formula' ? evalNow(l.formula) : Math.round((parseFloat(l.amount) || 0) * 100));
@@ -118,13 +120,45 @@ export default {
     const formulaCheck = f => formulaProblem(f, formulaCtx.value ? formulaVars.value : null);
     const lineProblem = l => {
       if (!l.name.trim()) return 'Give this budget line a name.';
-      if (l.kind === 'formula') return formulaCheck(l.formula);
-      return l.amount === '' || Number.isNaN(parseFloat(l.amount)) ? 'Enter an amount.' : null;
+      if (l.kind === 'formula' && formulaCheck(l.formula)) return formulaCheck(l.formula);
+      if (l.kind === 'amount' && (l.amount === '' || Number.isNaN(parseFloat(l.amount)))) return 'Enter an amount.';
+      if (l.own) {
+        if (l.recurrence === 'threshold' && !(parseFloat(l.billing_threshold) > 0)) return 'Enter the amount at which this line is billed.';
+        if (l.recurrence === 'one_time' && !l.start_month) return 'Pick the month of this one-time charge.';
+        if (l.start_month && l.end_month && l.end_month < l.start_month) return 'The end month is before the start month.';
+      }
+      return null;
     };
-    const addLine = () => budgetLines.value.push({ name: '', kind: 'amount', amount: '', formula: '' });
+    const blankLine = () => ({ name: '', kind: 'amount', amount: '', formula: '', charge_label: '', own: false,
+      recurrence: 'monthly', renewal_day: null, start_month: '', end_month: '', billing_threshold: '' });
+    const addLine = () => budgetLines.value.push(blankLine());
     const removeLine = i => budgetLines.value.splice(i, 1);
+    // A line gets its own schedule, starting from the expense's
+    const ownSchedule = l => {
+      const f = form.value;
+      Object.assign(l, { own: true, recurrence: f.recurrence, renewal_day: f.renewal_day || null, start_month: f.start_month || '',
+        end_month: f.end_month || '', billing_threshold: f.billing_threshold || '' });
+    };
+    const anyOwnSchedule = computed(() => budgetLines.value.some(l => l.own));
+    // A month's cost of the lines (each on its own schedule or the expense's), shown when lines have their own schedules
+    const budgetMonthly = computed(() => budgetLines.value.reduce((s, l) => {
+      const rec = l.own ? l.recurrence : form.value.recurrence;
+      return s + (rec === 'one_time' ? 0 : monthlyShare(lineNow(l), rec));
+    }, 0));
     const linesPayload = () => budgetLines.value.map(l => ({ name: l.name, formula: l.kind === 'formula' ? l.formula : null,
-      amount: l.kind === 'formula' ? null : Math.round(parseFloat(l.amount) * 100) }));
+      amount: l.kind === 'formula' ? null : Math.round(parseFloat(l.amount) * 100), charge_label: l.charge_label || null,
+      ...(l.own ? { recurrence: l.recurrence, renewal_day: l.renewal_day || null, start_month: l.start_month || null,
+        end_month: l.recurrence === 'one_time' ? null : l.end_month || null,
+        billing_threshold: l.recurrence === 'threshold' ? Math.round(parseFloat(l.billing_threshold) * 100) : null } : {}),
+    }));
+    // With lines on their own schedules, the expense's period covers all of them (its forecast is computed within it)
+    const linesPeriod = f => {
+      const spans = budgetLines.value.map(l => (l.own
+        ? { start: l.start_month || null, end: l.recurrence === 'one_time' ? l.start_month || null : l.end_month || null }
+        : { start: f.start_month || null, end: f.recurrence === 'one_time' ? f.start_month || null : f.end_month || null }));
+      const starts = spans.map(x => x.start), ends = spans.map(x => x.end);
+      return { start: starts.every(Boolean) ? [...starts].sort()[0] : '', end: ends.every(Boolean) ? [...ends].sort().pop() : '' };
+    };
     formulaContexts(scenarioId.value, currentMonth(), currentMonth())
       .then(c => { formulaCtx.value = c[currentMonth()] || {}; }).catch(() => { formulaCtx.value = null; });
 
@@ -159,8 +193,10 @@ export default {
         };
         original.amount = form.value.amount;
         const lines = (await loadBudgetLines())[props.itemId] || [];
-        budgetLines.value = lines.map(l => ({ name: l.name, kind: l.formula ? 'formula' : 'amount',
-          amount: l.formula ? '' : (l.amount / 100).toFixed(2), formula: l.formula || '' }));
+        budgetLines.value = lines.map(l => ({ ...blankLine(), name: l.name, kind: l.formula ? 'formula' : 'amount',
+          amount: l.formula ? '' : (l.amount / 100).toFixed(2), formula: l.formula || '', charge_label: l.charge_label || '',
+          ...(hasOwnSchedule(l) ? { own: true, recurrence: l.recurrence, renewal_day: l.renewal_day, start_month: l.start_month || '',
+            end_month: l.end_month || '', billing_threshold: l.billing_threshold ? (l.billing_threshold / 100).toFixed(2) : '' } : {}) }));
         if (lines.length) form.value.entryMode = 'budget';
         const vals = await query(`
           SELECT m.month, COALESCE(sv.amount, bv.amount) AS amount
@@ -200,6 +236,7 @@ export default {
         showProblems.value = true;
         if (!budgetLines.value.length) { toast('Add at least one budget line, or switch to Manual', 'error'); return; }
         if (budgetLines.value.some(lineProblem)) { toast('Some budget lines need fixing', 'error'); return; }
+        if (anyOwnSchedule.value) { const p = linesPeriod(f); f.start_month = p.start; f.end_month = p.end; }
       }
       if (f.entryMode === 'formula') {
         const p = formulaCheck(f.formula);
@@ -284,6 +321,7 @@ export default {
     return {
       INPUT, loading, saving, editing, form, cats, NEW, adding, newName, startAdding, onCategorySelect, onSubcategorySelect, addLookup, editValues, months, subOptions, hasSubcategories, formatCents,
       formulaCtx, formulaVars, budgetLines, budgetTotal, lineNow, lineProblem, showProblems, addLine, removeLine, evalNow, formulaCheck,
+      ownSchedule, anyOwnSchedule, budgetMonthly,
       autoAlias, onCategoryChange, save, saveCellValue, monthLabel, emit,
     };
   },
@@ -375,7 +413,11 @@ export default {
               <p v-if="form.formula && formulaCheck(form.formula)" class="text-[11px] text-red-600 mt-1">{{ formulaCheck(form.formula) }}</p>
               <p v-else-if="form.formula" class="text-[11px] text-gray-500 mt-1">This month: {{ formatCents(evalNow(form.formula)) }}. Recomputed for each month from the forecast.</p>
             </div>
-            <div v-if="form.entryMode === 'budget'">
+            <div v-if="form.entryMode === 'budget' && anyOwnSchedule">
+              <label class="block text-xs font-medium text-gray-500 mb-1">Monthly cost <span class="font-normal text-gray-400">(recurring lines, this month)</span></label>
+              <div class="px-3 py-2 text-sm rounded-lg bg-gray-50 border border-gray-100 font-semibold text-gray-900 tabular-nums">{{ formatCents(budgetMonthly) }}</div>
+            </div>
+            <div v-else-if="form.entryMode === 'budget'">
               <label class="block text-xs font-medium text-gray-500 mb-1">{{ form.recurrence === 'threshold' ? 'Monthly spend' : 'Amount per charge' }} <span class="font-normal text-gray-400">(this month)</span></label>
               <div class="px-3 py-2 text-sm rounded-lg bg-gray-50 border border-gray-100 font-semibold text-gray-900 tabular-nums">{{ formatCents(budgetTotal) }}</div>
             </div>
@@ -398,9 +440,33 @@ export default {
                     <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
                   </button>
                 </div>
+                <div v-if="l.own" class="mt-1.5 ml-0 sm:ml-3 flex flex-wrap items-center gap-2 rounded-lg bg-gray-50 px-2 py-1.5">
+                  <select v-model="l.recurrence" :aria-label="'Budget line ' + (i + 1) + ' recurrence'" class="px-2 py-1 text-xs border border-gray-200 rounded-lg bg-white">
+                    <option value="weekly">Weekly</option><option value="threshold">Billed at a threshold</option><option value="monthly">Monthly</option>
+                    <option value="quarterly">Quarterly</option><option value="annual">Annual</option><option value="one_time">One-time</option>
+                  </select>
+                  <label v-if="l.recurrence === 'threshold'" class="flex items-center gap-1 text-xs text-gray-500">each
+                    <input v-model="l.billing_threshold" type="number" step="0.01" min="0" placeholder="15.00" :aria-label="'Budget line ' + (i + 1) + ' threshold'"
+                      class="w-20 px-2 py-1 text-xs text-right border border-gray-200 rounded-lg bg-white"/></label>
+                  <label v-else-if="l.recurrence !== 'one_time'" class="flex items-center gap-1 text-xs text-gray-500">day
+                    <input v-model.number="l.renewal_day" type="number" min="1" max="31" :aria-label="'Budget line ' + (i + 1) + ' renewal day'"
+                      class="w-14 px-2 py-1 text-xs border border-gray-200 rounded-lg bg-white"/></label>
+                  <span class="text-xs text-gray-500">{{ l.recurrence === 'one_time' ? 'in' : 'from' }}</span>
+                  <month-picker v-model="l.start_month" :aria-label="'Budget line ' + (i + 1) + ' start month'"/>
+                  <template v-if="l.recurrence !== 'one_time'">
+                    <span class="text-xs text-gray-500">to</span>
+                    <month-picker v-model="l.end_month" clearable placeholder="Ongoing" :aria-label="'Budget line ' + (i + 1) + ' end month'"/>
+                  </template>
+                  <button type="button" @click="l.own = false" class="ml-auto text-[11px] text-gray-500 hover:text-gray-800">Use the expense's schedule</button>
+                </div>
+                <div class="mt-1 flex flex-wrap items-center gap-3">
+                  <button v-if="!l.own" type="button" @click="ownSchedule(l)" class="text-[11px] text-indigo-600 hover:text-indigo-800">Own schedule</button>
+                  <span v-if="l.charge_label" class="text-[11px] text-gray-400 truncate max-w-full" :title="'Seen on bank statements as: ' + l.charge_label">Statements: {{ l.charge_label }}</span>
+                </div>
                 <p v-if="(showProblems || (l.kind === 'formula' && l.formula)) && lineProblem(l)" class="text-[11px] text-red-600 mt-1">{{ lineProblem(l) }}</p>
               </div>
               <button type="button" @click="addLine" class="text-xs text-indigo-600 hover:text-indigo-800">+ Add budget line</button>
+              <p v-if="anyOwnSchedule" class="text-[11px] text-gray-400 mt-2">Lines with their own schedule are billed on it, each with its own dates on the Cash Calendar. The expense's period is set to cover all its lines.</p>
             </div>
             <div>
               <label class="block text-xs font-medium text-gray-500 mb-1">Start Month</label>

@@ -838,7 +838,7 @@ export default {
         </settings-section>
 
         <settings-section v-if="bankAccounts.length" id="bank" title="Bank accounts" :summary="summaries.bank" :open="openSection === 'bank'" :saved="justSaved === 'bank'" @toggle="toggleSection('bank')">
-          <p class="text-sm text-gray-500 mb-4">One account per bank. Total cash is the sum of their month-end balances, converted into the reporting currency. Changes here are saved immediately.</p>
+          <p class="text-sm text-gray-500 mb-4">One account per bank. Total cash is the sum of their month-end balances, converted into the reporting currency. An account opened later or closed needs bank statements only while it was open. Changes here are saved immediately.</p>
           <div class="divide-y divide-gray-100 border border-gray-100 rounded-lg">
             <div v-for="a in bankAccounts" :key="a.id" class="flex items-center gap-3 px-3 py-2 text-sm flex-wrap">
               <div class="flex-1 min-w-[10rem]">
@@ -848,6 +848,10 @@ export default {
               <inline-edit :value="a.currency" :options="currencyOptions" @save="v => updateAccount(a, 'currency', v)"
                 :disabled="!!accountUsage[a.id]" disabled-title="This account already has balances or statements in this currency"/>
               <span class="text-xs text-gray-400 whitespace-nowrap">{{ accountUsage[a.id] ? accountUsage[a.id] + ' balance' + (accountUsage[a.id] > 1 ? 's' : '') + ' or statements' : 'No data yet' }}</span>
+              <span class="flex items-center gap-1.5 text-xs text-gray-500 basis-full sm:basis-auto" title="Statements are needed only while the account is open">
+                Open from <month-picker :model-value="a.opened_month || ''" @update:model-value="v => updateAccount(a, 'opened_month', v)" clearable placeholder="the start" :aria-label="'Month ' + a.bank_name + ' was opened'"/>
+                to <month-picker :model-value="a.closed_month || ''" @update:model-value="v => updateAccount(a, 'closed_month', v)" clearable placeholder="today" :aria-label="'Month ' + a.bank_name + ' was closed'"/>
+              </span>
               <span class="text-xs text-gray-500 basis-full sm:basis-auto">
                 <inline-edit :value="a.live_source || ''" :options="liveOptions(a)" :display="liveDisplay(a)" @save="v => updateAccount(a, 'live_source', v)"/>
               </span>

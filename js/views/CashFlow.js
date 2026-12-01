@@ -1,6 +1,6 @@
 import { query, execute } from '../db.js';
 import { formatCents, monthLabel, generateMonthRange, currentMonth, prevMonth, getReportingCurrency } from '../utils.js';
-import { payrollCategory } from '../payroll.js';
+import { payrollCategory, isPaidIn } from '../payroll.js';
 import { loadAccounts, loadBalances, cashTotals, accountLabel, monthEnd, cashPosition, cashSourceText, bankMonths } from '../bank.js';
 import { loadLiveBalances } from '../liveBalances.js';
 import { loadRunway, formatRunway } from '../charges.js';
@@ -126,9 +126,9 @@ export default {
         const payrollMap = {};
         for (const m of ms) {
           payrollMap[m] = {};
+          // Paid in m: the people who worked the month before
           for (const emp of empRows) {
-            if (emp.start_date > m + '-31') continue;
-            if (emp.end_date && emp.end_date < m + '-01') continue;
+            if (!isPaidIn(emp, m)) continue;
             const cost = Math.round(emp.salary_monthly * (1 + (emp.tax_pct || 0) / 100));
             const catName = payrollCategory(emp.department, deptMapping);
             payrollMap[m][catName] = (payrollMap[m][catName] || 0) + cost;

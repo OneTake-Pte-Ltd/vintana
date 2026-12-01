@@ -5,7 +5,7 @@ import { query, execute } from './db.js';
 import { getBaseScenarioId } from './schema.js';
 import { cashPosition } from './bank.js';
 import { loadMrrSeries } from './profitwell.js';
-import { loadScenarioEmployees, employeeCost, isEmployedIn } from './payroll.js';
+import { loadScenarioEmployees, employeeCost, isPaidIn } from './payroll.js';
 import { loadRunway } from './charges.js';
 import { currentMonth } from './utils.js';
 
@@ -49,7 +49,7 @@ async function baseRunway(settings) {
     loadMrrSeries(sid, month, month),
   ]);
   if (!cash) return { unit: 'none' };
-  const payroll = employees.filter(e => isEmployedIn(e, month)).reduce((s, e) => s + employeeCost(e), 0);
+  const payroll = employees.filter(e => isPaidIn(e, month)).reduce((s, e) => s + employeeCost(e), 0); // paid this month
   const burn = (expenses[0]?.v || 0) + payroll - (mrr.totals[month] || 0);
   return loadRunway(sid, cash.total, burn, settings);
 }

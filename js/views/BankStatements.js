@@ -8,6 +8,7 @@ import {
   saveReview, findDiscrepancies, applyFix, deleteImport, discrepancyType, discrepancyFixes, relinkReview, uniqueAlias,
 } from '../statements.js';
 import { loadCategoryLookups, subcategoryOptions } from '../expenses.js';
+import { revenueChecks, applyRevenueFix } from '../revenueChecks.js';
 import ExpenseModal from '../../components/ExpenseModal.js';
 import EmployeeModal from '../../components/EmployeeModal.js';
 
@@ -78,7 +79,28 @@ export default {
         history.value = rows;
         importedNames.value = new Set(names.map(n => n.file_name));
       } catch { history.value = []; }
+      loadRevenueChecks();
     };
+
+    // --- What keeps revenue from being read from the bank (revenueChecks.js), refreshed with the history ---
+    const revChecks = ref(null); // null while loading
+    const revFixing = ref(null); // key of the check being fixed
+    const revShowAll = ref(false);
+    const loadRevenueChecks = async () => {
+      try { revChecks.value = await revenueChecks(); } catch { revChecks.value = []; }
+    };
+    const applyRevCheck = async c => {
+      revFixing.value = c.key;
+      try {
+        toast(await applyRevenueFix(c.fix), 'success');
+        await loadRevenueChecks();
+      } catch (e) {
+        toast('Could not fix it: ' + e.message, 'error');
+      } finally {
+        revFixing.value = null;
+      }
+    };
+    const scrollToUpload = () => window.scrollTo({ top: 0, behavior: 'smooth' });
 
     // Files dropped before a reload that were never read: the PDFs are gone, so the person drops them again
     const unreadNotice = ref([]);
@@ -543,7 +565,7 @@ export default {
       discrepancies, checking, dStyle, sessionImportsCount, discrepancyFixes, elapsed, progressText, employeeName, subOptionsFor, onNewCategory, onNewRecurrence, subcategories,
       dragging, filter, fileInput, openHistory, active, review, reviewAccount, currencyMismatch, rowsShown, toDecide, flaggedCount, totals,
       canSave, confirmDelete, statusLabel, unreadNotice, dismissUnread, readAnyway, clearFinished, cleanCount, waitingCount, bulk, saveAllClean,
-      refreshDiscrepancies,
+      refreshDiscrepancies, revChecks, revFixing, revShowAll, applyRevCheck, scrollToUpload,
       onPick, onDrop, onAccountChange, setKind, providerChoice, setProvider, setEmployee, setFunding, save, discard,
       removeFromList, fix, recheck, editing, editExpense, onEditClose, doDelete, issues, openIssues, needsDecision, kindLabel, accountLabel,
       money, formatCents, monthLabelFull, fmtDate, fmtShort,
@@ -785,6 +807,32 @@ export default {
             {{ active.status === 'saving' ? 'Saving...' : 'Save statement' }}
           </button>
         </div>
+      </div>
+
+      <!-- Revenue from the bank: what's missing or saved as the wrong kind, one sentence each -->
+      <div v-if="revChecks && revChecks.length" class="bg-white rounded-xl border border-gray-200 p-5">
+        <h2 class="text-sm font-semibold text-gray-700">Missing from your revenue figures <span class="font-normal text-gray-400">({{ revChecks.length }})</span></h2>
+        <p class="text-xs text-gray-400 mt-0.5 mb-3">The Revenue chart shows money received for a month only when every bank account has statements covering all of it, and only payments saved as revenue.</p>
+        <ul class="divide-y divide-gray-100">
+          <li v-for="c in (revShowAll ? revChecks : revChecks.slice(0, 8))" :key="c.key" class="py-2.5 flex items-start gap-3 flex-wrap sm:flex-nowrap">
+            <span :class="['mt-1.5 w-2 h-2 rounded-full shrink-0', c.kind === 'kind' ? 'bg-amber-400' : 'bg-indigo-400']" aria-hidden="true"></span>
+            <div class="flex-1 min-w-0">
+              <div class="text-sm text-gray-900">{{ c.title }}</div>
+              <div class="text-xs text-gray-500 mt-0.5">{{ c.detail }}</div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <button v-if="c.fix" @click="applyRevCheck(c)" :disabled="revFixing === c.key"
+                class="px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap">{{ c.fix.label }}</button>
+              <button v-if="c.kind !== 'kind'" @click="scrollToUpload" class="px-3 py-1.5 text-xs rounded-lg border border-gray-200 hover:bg-gray-50 whitespace-nowrap">Import</button>
+            </div>
+          </li>
+        </ul>
+        <button v-if="revChecks.length > 8" @click="revShowAll = !revShowAll" class="mt-2 text-xs text-indigo-600 hover:text-indigo-800">
+          {{ revShowAll ? 'Show fewer' : 'Show all ' + revChecks.length }}
+        </button>
+      </div>
+      <div v-else-if="revChecks && history.length" class="rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-3 text-sm text-emerald-800">
+        Revenue figures are complete: every bank account has its statements for every month, and sales payouts are counted as revenue.
       </div>
 
       <!-- History -->

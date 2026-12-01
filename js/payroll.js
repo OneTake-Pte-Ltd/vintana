@@ -1,4 +1,5 @@
 import { query } from './db.js';
+import { addMonths } from './utils.js';
 
 export const DEFAULT_DEPT_MAPPING = {
   Engineering: 'Research & Development',
@@ -41,6 +42,12 @@ export const employeeCost = e => Math.round(e.salary_monthly * (1 + (e.tax_pct |
 export function isEmployedIn(e, month) {
   return e.start_date.slice(0, 7) <= month && (!e.end_date || e.end_date.slice(0, 7) >= month);
 }
+
+// People are paid the month after they work: November's work is paid in December, so someone who ends in November
+// is paid for the last time in December. Cash (Cash Calendar, runway, burn, cash flow, bank statement checks) follows
+// the month paid; costs (P&L, Payroll and Expenses pages, budget formulas) stay in the month worked.
+export const workMonthOf = paidMonth => addMonths(paidMonth, -1);
+export const isPaidIn = (e, month) => isEmployedIn(e, workMonthOf(month));
 
 // Expense category an employee's cost belongs to, from the Settings department mapping
 export function payrollCategory(department, deptMapping) {

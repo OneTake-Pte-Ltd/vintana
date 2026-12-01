@@ -2,7 +2,7 @@ import { query } from '../db.js';
 import { formatCents, monthLabel, monthLabelFull, currentMonth, addMonths } from '../utils.js';
 import { loadScenarioEmployees } from '../payroll.js';
 import {
-  loadExpenseValues, computeUpcomingCharges, computePayrollCharges, horizonMonth, undatedReason,
+  loadExpenseValues, computeUpcomingCharges, computePayrollCharges, horizonMonth, undatedReason, attachLineSchedules,
 } from '../charges.js';
 import {
   loadCategoryLookups, categoryOptions, subcategoryOptions, RECURRENCE_OPTIONS, recurrenceLabel, updateExpenseField,
@@ -66,7 +66,7 @@ export default {
             SELECT ei.*, ec.name AS category_name,
               (SELECT MAX(bt.date) FROM bank_transactions bt WHERE bt.expense_item_id = ei.id AND bt.kind = 'expense') AS last_charge_date
             FROM expense_items ei JOIN expense_categories ec ON ec.id = ei.category_id
-            WHERE ei.visible = 1`),
+            WHERE ei.visible = 1`).then(rows => attachLineSchedules(rows, scenarioId.value)),
           loadExpenseValues(scenarioId.value, currentMonth(), horizonMonth(Math.max(...WINDOWS.map(w => windowDays(w))))),
           loadScenarioEmployees(scenarioId.value),
           loadCategoryLookups(),
@@ -377,7 +377,8 @@ export default {
                     <span v-else class="text-gray-400">Salary + employer contributions</span>
                   </td>
                   <td class="px-4 py-3 text-gray-600 whitespace-nowrap">
-                    <inline-edit v-if="c.kind === 'expense'" :value="c.recurrence" :options="RECURRENCE_OPTIONS" :display="recurrenceLabel(c.recurrence)" @save="v => saveField(c, 'recurrence', v)"/>
+                    <span v-if="c.kind === 'expense' && c.line_id" title="Billed on this budget line's own schedule: change it in the expense">{{ recurrenceLabel(c.recurrence) }}</span>
+                    <inline-edit v-else-if="c.kind === 'expense'" :value="c.recurrence" :options="RECURRENCE_OPTIONS" :display="recurrenceLabel(c.recurrence)" @save="v => saveField(c, 'recurrence', v)"/>
                     <span v-else>{{ kindLabel(c) }}</span>
                   </td>
                   <td v-if="isIn(c)" class="px-4 py-3 text-right text-emerald-700 font-medium tabular-nums whitespace-nowrap" :title="payoutTitle(c)">+{{ formatCents(c.amount) }}</td>

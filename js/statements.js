@@ -14,8 +14,9 @@ import {
   getReportingCurrency, addMonths, currentMonth, generateMonthRange, prevMonth, RECURRENCE_MONTHS, formatCents, monthLabelFull, isChargeMonth, ordinalDay,
   weeklyAnchor, weeklyChargeDatesIn, chargeFromMonthly, monthlyShare,
 } from './utils.js';
-import { loadScenarioEmployees, employeeCost, isEmployedIn } from './payroll.js';
-import { respreadExpense, applyExpensePeriod } from './expenses.js';
+import { loadScenarioEmployees, employeeCost, isPaidIn, workMonthOf } from './payroll.js';
+import { respreadExpense, applyExpensePeriod, uniqueAlias } from './expenses.js';
+import { loadBudgetLines, hasLineSchedules, lineSchedule, lineAmount, formulaContexts, recomputeComputedExpenses } from './budget.js';
 import { loadAccounts, getRate, convert, monthEnd, accountLabel } from './bank.js';
 import { streamChat, AssistantError, assistantChoice, DEFAULT_RELAY_URL } from './assistant.js';
 import { pdfToMarkdown } from './pdfText.js';
@@ -51,14 +52,21 @@ function fileToBase64(file) {
 // What the model needs to match lines to Vintana's own records
 export async function buildContext() {
   const baseId = await baseScenarioId();
-  const [accounts, providers, categories, emp, planned] = await Promise.all([
+  const [accounts, providers, categories, emp, planned, linesBy] = await Promise.all([
     loadAccounts(),
     query(`SELECT ei.id, ei.name, ei.company, ei.charge_label, ei.recurrence, ec.name AS category
            FROM expense_items ei JOIN expense_categories ec ON ec.id = ei.category_id WHERE ei.visible = 1`),
     query('SELECT name FROM expense_categories ORDER BY sort_order'),
     loadScenarioEmployees(baseId),
     query('SELECT id, name, month, amount FROM funding_events WHERE scenario_id = ? AND is_actual = 0', [baseId]).catch(() => []),
+    loadBudgetLines(),
   ]);
+  // A merged expense: the names and statement labels of the expenses it was made from, so their charges still match it
+  providers.forEach(p => {
+    const hints = [...new Set((linesBy[p.id] || []).flatMap(l => [l.name, l.charge_label]).filter(Boolean)
+      .filter(h => h !== p.name && h !== p.charge_label))];
+    if (hints.length) p.also_billed_as = hints;
+  });
   return {
     reporting_currency: getReportingCurrency(),
     accounts: accounts.map(a => ({ id: a.id, bank_name: a.bank_name, label: a.label, currency: a.currency })),
@@ -247,13 +255,7 @@ export function relinkReview(review, providers) {
   return n;
 }
 
-export const uniqueAlias = async (name) => {
-  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'expense';
-  const used = new Set((await query('SELECT alias FROM expense_items WHERE alias IS NOT NULL')).map(r => r.alias));
-  let alias = base;
-  for (let n = 2; used.has(alias); n++) alias = `${base}_${n}`;
-  return alias;
-};
+export { uniqueAlias };
 
 // Saves a reviewed statement. Returns the import id.
 export async function saveReview(review, { replaceImportIds = [] } = {}) {
@@ -464,7 +466,11 @@ export async function findDiscrepancies(importId, settings) {
   const baseId = await baseScenarioId();
 
   // 4. Charges: expected but not seen, different from the forecast, or charged twice
-  const items = await query('SELECT * FROM expense_items WHERE visible = 1');
+  // Expenses whose budget lines have their own schedules (merged expenses) are checked line by line further down
+  const linesBy = await loadBudgetLines();
+  const allItems = await query('SELECT * FROM expense_items WHERE visible = 1');
+  const items = allItems.filter(i => !hasLineSchedules(linesBy[i.id]));
+  const lineItems = allItems.filter(i => hasLineSchedules(linesBy[i.id]));
   const seen = await query(`SELECT expense_item_id AS id, month, COUNT(*) AS n, -SUM(amount_reporting) AS total,
       MIN(amount) AS min_a, MAX(amount) AS max_a, MIN(date) AS first_date
     FROM bank_transactions WHERE kind = 'expense' AND expense_item_id IS NOT NULL GROUP BY expense_item_id, month`);
@@ -575,19 +581,23 @@ export async function findDiscrepancies(importId, settings) {
     }
   }
 
-  // 5. Salaries: different from Payroll, or not paid
+  // 4b. Merged expenses, line by line
+  for (const it of lineItems) out.push(...await lineDiscrepancies(it, linesBy[it.id], fullMonths, baseId, { rmoney, longDate }));
+
+  // 5. Salaries: different from Payroll, or not paid. People are paid the month after they work (payroll.js)
   const emp = (await loadScenarioEmployees(baseId)).employees.filter(e => e._source !== 'scenario');
   const paid = await query(`SELECT employee_id AS id, month, -SUM(amount_reporting) AS total FROM bank_transactions
     WHERE kind = 'salary' AND employee_id IS NOT NULL GROUP BY employee_id, month`);
   for (const m of fullMonths) {
     for (const e of emp) {
-      if (!isEmployedIn(e, m)) continue;
+      if (!isPaidIn(e, m)) continue;
+      const work = monthLabelFull(workMonthOf(m));
       const p = paid.find(x => x.id === e.id && x.month === m);
       const expected = employeeCost(e);
       if (!p) {
         if (lines.some(l => l.month === m)) {
-          out.push({ type: 'missing', severity: 'info', title: `No salary payment to ${e.name} in ${monthLabelFull(m)}`,
-            detail: `Payroll expects ${rmoney(expected)}. If ${e.name} is paid from another account, import that statement. If ${e.name} has left, set an end date on the Payroll page.` });
+          out.push({ type: 'missing', severity: 'info', title: `No payment to ${e.name} in ${monthLabelFull(m)} for ${work}`,
+            detail: `Payroll expects ${rmoney(expected)} for the work of ${work}, paid in ${monthLabelFull(m)}. If ${e.name} is paid from another account, import that statement. If ${e.name} has left, set an end date on the Payroll page.` });
         }
         continue;
       }
@@ -595,7 +605,7 @@ export async function findDiscrepancies(importId, settings) {
         const fix = (e.tax_pct || 0) === 0
           ? { label: `Set ${e.name}'s monthly salary to ${rmoney(p.total)}`, action: 'update_salary', args: { employeeId: e.id, salary: p.total } }
           : undefined;
-        out.push({ type: 'mismatch', severity: 'info', title: `${e.name} was paid ${rmoney(p.total)} in ${monthLabelFull(m)}`,
+        out.push({ type: 'mismatch', severity: 'info', title: `${e.name} was paid ${rmoney(p.total)} in ${monthLabelFull(m)} for ${work}`,
           detail: `Payroll expects ${rmoney(expected)}. The payment is recorded as the actual for ${monthLabelFull(m)}. If the change is lasting (a raise, a new rate), update the salary${fix ? '' : ' on the Payroll page'}; if it's a one-off (bonus, partial month), nothing to do.`,
           fixes: fix ? [fix] : [] });
       }
@@ -629,6 +639,159 @@ export async function findDiscrepancies(importId, settings) {
 // A weekly expense in one month: charges missing, on another weekday, or a different amount. The forecast's
 // monthly value is the yearly average, so the expected amount is the weekly charge times the charge dates in
 // the month (4 or 5), not the monthly value.
+// --- Merged expenses: each budget line on its own schedule ---
+// A merged expense (e.g. Anthropic: Claude.ai monthly on the 21st, the API billed each time spend reaches 15.00) is one
+// expense for bank statements, but its lines are billed on different schedules. Each month, its bank charges are
+// matched to the lines charged that month (monthly, quarterly, annual and one-time lines): each charge to the line
+// with the closest amount, then the closest renewal day. Charges left over belong to its threshold or weekly lines.
+// Each line is then checked like an expense of its own: not charged, charged on another day or in another month, a
+// different amount, charged twice, a changed threshold, or a charge that fits none of the lines.
+const SHIFT_MONTHS = [-1, 1, -2, 2];
+
+// Charges matched to lines in a month: { matched: [{ line, tx }], left: [tx] }. txs: [{ date, amount }] (positive cents)
+function matchLines(it, lines, m, txs, ctx) {
+  const due = lines.filter(l => {
+    const s = lineSchedule(it, l);
+    if (['threshold', 'weekly'].includes(s.recurrence)) return false;
+    if ((s.start_month && m < s.start_month) || (s.end_month && m > s.end_month)) return false;
+    return s.recurrence === 'one_time' ? s.start_month === m : isChargeMonth(s.recurrence, s.start_month, m);
+  });
+  const pairs = [];
+  for (const l of due) {
+    const expected = lineAmount(l, ctx);
+    const day = lineSchedule(it, l).renewal_day;
+    for (const tx of txs) {
+      const rel = Math.abs(tx.amount - expected) / Math.max(expected, 100);
+      if (rel > 0.5) continue; // too far from this line's amount to be its charge
+      pairs.push({ l, tx, score: rel + (day ? Math.abs(chargeDayOffset(tx.date, day)) / 100 : 0) });
+    }
+  }
+  pairs.sort((a, b) => a.score - b.score);
+  const matched = [];
+  const usedL = new Set(), usedT = new Set();
+  for (const p of pairs) {
+    if (usedL.has(p.l) || usedT.has(p.tx)) continue;
+    usedL.add(p.l); usedT.add(p.tx);
+    matched.push({ line: p.l, tx: p.tx });
+  }
+  return { due, matched, left: txs.filter(t => !usedT.has(t)) };
+}
+
+async function lineDiscrepancies(it, lines, fullMonths, baseId, { rmoney, longDate }) {
+  const out = [];
+  if (!fullMonths.length) return out;
+  const txRows = await query(`SELECT date, month, -amount_reporting AS amount FROM bank_transactions
+    WHERE kind = 'expense' AND expense_item_id = ? ORDER BY date`, [it.id]);
+  const txIn = m => txRows.filter(t => t.month === m && t.amount > 0);
+  // Formula lines are weighed with the base scenario's figures of the month
+  const ctxs = lines.some(l => l.formula)
+    ? await formulaContexts(baseId, addMonths(fullMonths[0], -2), addMonths(fullMonths[fullMonths.length - 1], 2)).catch(() => ({}))
+    : {};
+  const memo = new Map();
+  const match = m => { if (!memo.has(m)) memo.set(m, matchLines(it, lines, m, txIn(m), ctxs[m] || {})); return memo.get(m); };
+  const flexible = lines.filter(l => ['threshold', 'weekly'].includes(lineSchedule(it, l).recurrence));
+  const label = l => `${it.name}: ${l.name}`;
+  const fix = (action, l, args, text) => ({ label: text, action, args: { itemId: it.id, line: l.name, ...args } });
+  // First, quarterly and annual lines charged in a nearby month instead of their own: a charge left over there that
+  // fits the line. Those charges are reported as moved, not as charges that fit no line.
+  const moves = new Map(); // `${line name}:${expected month}` -> { month, tx }
+  const movedTx = new Set();
+  for (const m of fullMonths) {
+    const { due, matched } = match(m);
+    for (const l of due) {
+      if (matched.some(x => x.line === l) || !['quarterly', 'annual'].includes(lineSchedule(it, l).recurrence)) continue;
+      for (const k of SHIFT_MONTHS) {
+        const near = addMonths(m, k);
+        const expected = lineAmount(l, ctxs[near] || ctxs[m] || {});
+        const tx = match(near).left.find(t => !movedTx.has(t) && Math.abs(t.amount - expected) <= Math.max(expected, 100) * 0.5);
+        if (tx) { moves.set(`${l.name}:${m}`, { month: near, tx }); movedTx.add(tx); break; }
+      }
+    }
+  }
+
+  for (const m of fullMonths) {
+    const { due, matched, left } = match(m);
+    const ctx = ctxs[m] || {};
+    for (const l of due) {
+      const s = lineSchedule(it, l);
+      const hit = matched.find(x => x.line === l);
+      if (!hit) {
+        const moved = moves.get(`${l.name}:${m}`);
+        if (moved) {
+          const day = Number(moved.tx.date.slice(8, 10));
+          out.push({ type: 'mismatch', severity: 'info', itemId: it.id,
+            title: `${label(l)} charged in ${monthLabelFull(moved.month)}, expected in ${monthLabelFull(m)}`,
+            detail: `This ${NAMES[s.recurrence]} charge of ${rmoney(moved.tx.amount)} came on ${longDate(moved.tx.date)}, but it was expected in ${monthLabelFull(m)}${s.renewal_day ? ` on the ${ordinalDay(s.renewal_day)}` : ''}. If the renewal date has moved, move it so the next charges are expected at the right time.`,
+            fixes: [fix('move_line_renewal', l, { month: moved.month, day }, `Renew every ${RECURRENCE_MONTHS[s.recurrence]} months from ${monthLabelFull(moved.month)}, on the ${ordinalDay(day)}`)] });
+        } else {
+          out.push({ type: 'missing', severity: 'info', itemId: it.id, title: `${label(l)} not charged in ${monthLabelFull(m)}`,
+            detail: `${it.name} has no charge of about ${rmoney(lineAmount(l, ctx))} in ${monthLabelFull(m)}, as its "${l.name}" line expects, in any imported statement. If it's paid from an account you haven't imported yet, import that statement. If this service has ended, end the line.`,
+            fixes: [fix('end_line', l, { month: prevMonth(m) }, `End "${l.name}" in ${monthLabelFull(prevMonth(m))}`)] });
+        }
+        continue;
+      }
+      const { tx } = hit;
+      // Charged on another day than the line's renewal day
+      if (s.renewal_day) {
+        const off = chargeDayOffset(tx.date, s.renewal_day);
+        if (Math.abs(off) > DAY_TOLERANCE) {
+          const day = Number(tx.date.slice(8, 10));
+          out.push({ type: 'mismatch', severity: 'info', itemId: it.id,
+            title: `${label(l)} charged on the ${ordinalDay(day)}, renewal day is the ${ordinalDay(s.renewal_day)}`,
+            detail: `The ${monthLabelFull(m)} charge came on ${longDate(tx.date)}, ${Math.abs(off)} days ${off > 0 ? 'later' : 'earlier'} than expected. If the billing date has changed, update the line's renewal day so the Cash Calendar shows the right date.`,
+            fixes: [fix('set_line_renewal_day', l, { day }, `Set the renewal day of "${l.name}" to the ${ordinalDay(day)}`)] });
+        }
+      }
+      // A different amount than the line's
+      const expected = lineAmount(l, ctx);
+      const diff = tx.amount - expected;
+      if (expected > 0 && Math.abs(diff) > Math.max(100, expected * 0.05)) {
+        const pct = Math.round((diff / expected) * 100);
+        out.push({ type: 'mismatch', severity: 'info', itemId: it.id,
+          title: `${label(l)} cost ${rmoney(tx.amount)} in ${monthLabelFull(m)}, ${pct > 0 ? '+' : ''}${pct}% vs budget`,
+          detail: `The "${l.name}" line expects ${rmoney(expected)} per charge.${l.formula ? ' It is a formula: if the price has changed, edit the formula.' : ' If the new price will last, update the line so the forecast follows it.'}`,
+          fixes: l.formula ? [] : [fix('set_line_amount', l, { amount: tx.amount }, `Set "${l.name}" to ${rmoney(tx.amount)} per charge`)] });
+      }
+    }
+
+    // Charges left over: a duplicate of a line's charge, the threshold or weekly lines' charges, or unexplained
+    let rest = [];
+    for (const tx of left) {
+      const twin = matched.find(x => x.tx.amount === tx.amount && lineSchedule(it, x.line).recurrence === 'monthly');
+      if (twin) {
+        out.push({ type: 'mismatch', severity: 'warning', itemId: it.id, title: `${label(twin.line)} charged twice in ${monthLabelFull(m)}`,
+          detail: `Two identical charges of ${rmoney(tx.amount)}, on ${longDate(twin.tx.date)} and ${longDate(tx.date)}. Check with the supplier for double billing.` });
+      } else if (!movedTx.has(tx)) {
+        rest.push(tx);
+      }
+    }
+    const thresholdLines = flexible.filter(l => lineSchedule(it, l).recurrence === 'threshold');
+    if (thresholdLines.length === 1 && rest.length) {
+      const l = thresholdLines[0];
+      const thr = lineSchedule(it, l).billing_threshold;
+      if (thr > 0) {
+        const amounts = rest.map(t => t.amount).sort((a, b) => b - a);
+        const off = amounts.filter(a => Math.abs(a - thr) > thr * 0.1);
+        if (off.length * 2 > amounts.length) {
+          const median = amounts[Math.floor(amounts.length / 2)];
+          out.push({ type: 'mismatch', severity: 'info', itemId: it.id,
+            title: `${label(l)} billed in steps of about ${rmoney(median)}, threshold is ${rmoney(thr)}`,
+            detail: `In ${monthLabelFull(m)}, the charges not matched to its other lines were: ${amounts.map(rmoney).join(', ')}. If the provider changed its billing threshold, update the line so the Cash Calendar estimates the right amounts and dates.`,
+            fixes: [fix('set_line_threshold', l, { amount: median }, `Set the threshold of "${l.name}" to ${rmoney(median)}`)] });
+        }
+      }
+      rest = [];
+    }
+    if (!flexible.length) {
+      for (const tx of rest) {
+        out.push({ type: 'mismatch', severity: 'info', itemId: it.id, title: `${it.name} charged ${rmoney(tx.amount)} on ${longDate(tx.date)}, matching none of its lines`,
+          detail: `No budget line of ${it.name} expects a charge of about this amount in ${monthLabelFull(m)}. If it's a new service from this supplier, add a budget line for it; if it's a one-off, it can stay as it is.` });
+      }
+    }
+  }
+  return out;
+}
+
 async function weeklyDiscrepancies(it, m, s, { forecastAfter, longDate, rmoney }) {
   const out = [];
   const anchor = weeklyAnchor(it);
@@ -704,6 +867,21 @@ export async function applyFix(fix) {
     case 'set_threshold':
       await execute('UPDATE expense_items SET billing_threshold = ? WHERE id = ?', [a.amount, a.itemId]);
       return 'Threshold updated';
+    case 'end_line':
+    case 'set_line_renewal_day':
+    case 'set_line_amount':
+    case 'set_line_threshold':
+    case 'move_line_renewal': {
+      // A budget line of a merged expense, found by its name (lines are rewritten when the expense is saved)
+      const set = { end_line: ['end_month = ?', [a.month]], set_line_renewal_day: ['renewal_day = ?', [a.day]],
+        set_line_amount: ['amount = ?', [a.amount]], set_line_threshold: ['billing_threshold = ?', [a.amount]],
+        move_line_renewal: ['start_month = ?, renewal_day = ?', [a.month, a.day]] }[fix.action];
+      const res = await execute(`UPDATE expense_budget_lines SET ${set[0]} WHERE expense_item_id = ? AND name = ?`, [...set[1], a.itemId, a.line]);
+      if (!res.affectedRowCount) throw new Error(`The budget line "${a.line}" no longer exists. Open the expense to change it.`);
+      await recomputeComputedExpenses([a.itemId]);
+      return { end_line: 'Line ended', set_line_renewal_day: 'Renewal day updated', set_line_amount: 'Line amount updated',
+        set_line_threshold: 'Threshold updated', move_line_renewal: 'Renewal moved' }[fix.action];
+    }
     case 'set_renewal_day':
       await execute('UPDATE expense_items SET renewal_day = ? WHERE id = ?', [a.day, a.itemId]);
       return 'Renewal day updated';

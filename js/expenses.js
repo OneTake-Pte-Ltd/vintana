@@ -1,6 +1,6 @@
-import { query, execute } from './db.js';
+import { query, execute, transaction } from './db.js';
 import { currentMonth, expenseMonthlyValues, forecastEnd, chargeFromMonthly, monthlyShare, generateMonthRange, MULTI_CHARGE } from './utils.js';
-import { loadBudgetLines, isComputed, recomputeComputedExpenses } from './budget.js';
+import { loadBudgetLines, isComputed, recomputeComputedExpenses, hasOwnSchedule, budgetLineStatements } from './budget.js';
 import { getBaseScenarioId } from './schema.js';
 
 export const RECURRENCE_OPTIONS = [
@@ -125,4 +125,152 @@ export async function updateExpenseField(item, field, value, subcategories = [],
     }
   }
   await execute(`UPDATE expense_items SET ${field} = ? WHERE id = ?`, [v, item.id]);
+}
+
+// An alias no other expense uses, from a name (e.g. "anthropic", "anthropic_2")
+export const uniqueAlias = async (name) => {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'expense';
+  const used = new Set((await query('SELECT alias FROM expense_items WHERE alias IS NOT NULL')).map(r => r.alias));
+  let alias = base;
+  for (let n = 2; used.has(alias); n++) alias = `${base}_${n}`;
+  return alias;
+};
+
+// --- Merging expenses billed by one company ---
+// Several expenses from one supplier (e.g. Anthropic: Claude.ai and the API) become one expense, so a statement line
+// from that supplier has one expense to be matched to. Each original expense becomes a budget line of the new one and
+// keeps its billing schedule (recurrence, renewal day, period, threshold), so the Cash Calendar still shows each
+// charge on its own date. The new expense takes over their history: monthly values (summed, per scenario) and bank
+// transactions. Then the originals are deleted. The new expense has one category and sub-category.
+
+const SCHEDULE_KEYS = ['recurrence', 'renewal_day', 'start_month', 'end_month', 'billing_threshold'];
+const scheduleOf = src => Object.fromEntries(SCHEDULE_KEYS.map(k => [k, src[k] ?? null]));
+// Last month a schedule can charge (a one-time charge: its own month); null = ongoing
+const lastMonthOf = s => (s.recurrence === 'one_time' ? s.start_month : s.end_month);
+
+// One charge of a manual expense, in cents, from its base-scenario values: a one-time expense's value in its month;
+// otherwise its next forecast value from this month on, else its latest value
+function chargeOf(item, rows) {
+  const nonZero = rows.filter(r => r.amount);
+  if (item.recurrence === 'one_time') {
+    const v = rows.find(r => r.month === item.start_month) || nonZero[nonZero.length - 1];
+    return v ? v.amount : 0;
+  }
+  const now = currentMonth();
+  const v = nonZero.find(r => !r.is_actual && r.month >= now) || nonZero[nonZero.length - 1];
+  return v ? chargeFromMonthly(v.amount, item.recurrence) : 0;
+}
+
+// The budget lines the merged expense gets, one per original expense (or one per budget line of an original that
+// had them), each with its schedule: [{ name, amount | formula, charge_label, recurrence, ... }]
+export async function mergedLines(items, baseId) {
+  const linesBy = await loadBudgetLines();
+  const out = [];
+  for (const it of items) {
+    const own = linesBy[it.id] || [];
+    if (own.length) {
+      own.forEach(l => out.push({
+        name: `${it.name}: ${l.name}`, amount: l.formula ? null : l.amount, formula: l.formula || null,
+        charge_label: l.charge_label || it.charge_label || null, ...scheduleOf(hasOwnSchedule(l) ? l : it),
+      }));
+      continue;
+    }
+    const line = { name: it.name, charge_label: it.charge_label || null, ...scheduleOf(it) };
+    if (it.formula && it.formula.trim()) {
+      line.formula = it.formula.trim();
+    } else {
+      const rows = await query('SELECT month, amount, is_actual FROM expense_values WHERE expense_item_id = ? AND scenario_id = ? ORDER BY month',
+        [it.id, baseId]);
+      line.amount = chargeOf(it, rows);
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+// The merged expense's schedule: the lines' common schedule when they all share one (the lines then follow it), else
+// monthly over the union of their periods (each line keeps its own)
+export function mergedSchedule(lines) {
+  const key = l => JSON.stringify(scheduleOf(l));
+  if (lines.every(l => key(l) === key(lines[0]))) return { shared: true, ...scheduleOf(lines[0]) };
+  const starts = lines.map(l => l.start_month);
+  const ends = lines.map(lastMonthOf);
+  return {
+    shared: false, recurrence: 'monthly', renewal_day: null, billing_threshold: null,
+    start_month: starts.every(Boolean) ? starts.sort()[0] : null,
+    end_month: ends.every(Boolean) ? ends.sort()[ends.length - 1] : null,
+  };
+}
+
+// Merges the expenses `ids` into a new expense. fields: { name, company, category_id, subcategory_id }. All or nothing:
+// on an error nothing is changed. Returns the new expense's id.
+export async function mergeExpenses(ids, fields) {
+  if (ids.length < 2) throw new Error('Select at least two expenses to merge');
+  const name = (fields.name || '').trim();
+  if (!name || !fields.category_id) throw new Error('The merged expense needs a name and a category');
+  const marks = ids.map(() => '?').join(',');
+  const baseId = await getBaseScenarioId();
+  const [items, values, lastLabel] = await Promise.all([
+    query(`SELECT * FROM expense_items WHERE id IN (${marks}) ORDER BY name`, ids),
+    query(`SELECT expense_item_id AS id, scenario_id AS sid, month, amount, is_actual FROM expense_values WHERE expense_item_id IN (${marks})`, ids),
+    query(`SELECT ei.charge_label FROM bank_transactions bt JOIN expense_items ei ON ei.id = bt.expense_item_id
+      WHERE bt.expense_item_id IN (${marks}) AND ei.charge_label IS NOT NULL ORDER BY bt.date DESC LIMIT 1`, ids),
+  ]);
+  if (items.length !== ids.length) throw new Error('Some of these expenses no longer exist. Reload the page and try again.');
+
+  const lines = await mergedLines(items, baseId);
+  const sched = mergedSchedule(lines);
+  if (!sched.shared) lines.forEach(l => { if (!l.recurrence) l.recurrence = 'monthly'; });
+  else lines.forEach(l => SCHEDULE_KEYS.forEach(k => { l[k] = null; })); // they follow the expense's schedule
+
+  const label = lastLabel[0]?.charge_label || items.find(i => i.charge_label)?.charge_label || null;
+  const notes = [`Merged on ${new Date().toISOString().slice(0, 10)} from: ${items.map(i => i.name + (i.company ? ` (${i.company})` : '')).join(', ')}.`,
+    ...items.filter(i => i.notes && i.notes.trim()).map(i => `${i.name}: ${i.notes.trim()}`)].join('\n');
+
+  const ins = await execute(`INSERT INTO expense_items (name, alias, company, charge_label, category_id, subcategory_id,
+      recurrence, renewal_day, start_month, end_month, billing_threshold, notes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [name, await uniqueAlias(name), (fields.company || '').trim() || null, label, Number(fields.category_id),
+     fields.subcategory_id ? Number(fields.subcategory_id) : null, sched.recurrence, sched.renewal_day,
+     sched.start_month, sched.end_month, sched.billing_threshold, notes]);
+  const newId = ins.lastInsertRowid;
+
+  // Monthly values, summed. The base scenario: every month any original has, an actual when one of them is.
+  // Another scenario: the months where one of them has a value of its own; an original without one counts with its
+  // base value, as that scenario shows it.
+  const at = new Map(values.map(v => [`${v.sid}:${v.id}:${v.month}`, v]));
+  const merged = new Map(); // `${sid}:${month}` -> { amount, actual }
+  for (const v of values) {
+    const k = `${v.sid}:${v.month}`;
+    if (merged.has(k)) continue;
+    let amount = 0, actual = 0;
+    for (const it of items) {
+      const own = at.get(`${v.sid}:${it.id}:${v.month}`);
+      const row = own || (v.sid !== baseId ? at.get(`${baseId}:${it.id}:${v.month}`) : null);
+      if (!row) continue;
+      amount += row.amount;
+      if (v.sid === baseId && row.is_actual) actual = 1;
+    }
+    merged.set(k, { sid: v.sid, month: v.month, amount, actual });
+  }
+
+  const stmts = [
+    ...[...merged.values()].map(m => ({
+      sql: 'INSERT INTO expense_values (expense_item_id, scenario_id, month, amount, is_actual) VALUES (?,?,?,?,?)',
+      args: [newId, m.sid, m.month, m.amount, m.actual],
+    })),
+    { sql: `UPDATE bank_transactions SET expense_item_id = ? WHERE expense_item_id IN (${marks})`, args: [newId, ...ids] },
+    ...budgetLineStatements(newId, lines),
+    { sql: `DELETE FROM expense_values WHERE expense_item_id IN (${marks})`, args: ids },
+    { sql: `DELETE FROM expense_budget_lines WHERE expense_item_id IN (${marks})`, args: ids },
+    { sql: `DELETE FROM expense_items WHERE id IN (${marks})`, args: ids },
+  ];
+  try {
+    await transaction(stmts);
+  } catch (e) {
+    await execute('DELETE FROM expense_items WHERE id = ?', [newId]).catch(() => {});
+    throw e;
+  }
+  // The forecast, from this month on, becomes the sum of the lines in every scenario (past months and actuals are kept)
+  await recomputeComputedExpenses([newId]);
+  return newId;
 }
