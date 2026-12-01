@@ -990,6 +990,7 @@ async function handleSubscriptions(body: any, origin: string | null) {
 // ProfitWell already has a customer with that email (the subscription is then added to that customer). Nothing is
 // written. "profitwell_add" gathers the same again and creates the subscription in ProfitWell, keyed by email.
 // Both need the read-write database token. ProfitWell's write calls take the same private token as the metrics.
+// The first run added the new customers (keyed by email); only Paddle customers are sent now (see profitwellRow).
 const PROFITWELL_API = 'https://api.profitwell.com/v2';
 const pwHeaders = () => ({ Authorization: (process.env.PROFITWELL_API_TOKEN || '').trim(), 'Content-Type': 'application/json' });
 
@@ -1114,6 +1115,10 @@ async function profitwellRow(id: string) {
   const existing: { found: boolean; user_id?: string; error?: string; matched?: string; keys?: string[]; answer?: string } = email ? await pwCustomerByEmail(email) : { found: false };
   // Without a sure answer, adding could create a second customer for someone ProfitWell already has
   if (existing.error) problems.push(existing.error);
+  // The first run added every new customer (ProfitWell may still list them as new while it processes them), so only
+  // customers who come from Paddle (ctm_ ids) are sent now: anyone else would be added twice
+  else if (!existing.found) problems.push('new customer: already added by the first run');
+  else if (!String(existing.user_id).startsWith('ctm_')) problems.push('not a Paddle customer in ProfitWell: already added by the first run or by hand');
   return {
     id, email, plan: name, interval, currency: String(invoice?.currency || '').toLowerCase(),
     value: amount && perInterval > 0 ? Math.round(amount * 100 / perInterval) : null, start: startIso, existing, problems,
@@ -1137,7 +1142,8 @@ async function handleProfitwellAirwallex(body: any, origin: string | null) {
         subscription_alias: `airwallex_${id}`, email: row.email, plan_id: row.plan, plan_interval: row.interval,
         plan_currency: row.currency, status: 'active', value: row.value, effective_date: Math.floor(Date.parse(row.start!) / 1000),
       };
-      if (row.existing.found) payload.user_id = row.existing.user_id; else payload.user_alias = row.email;
+      // ProfitWell keys the customers it gets from Paddle by their Paddle customer id: that id is their user_alias
+      payload.user_alias = row.existing.user_id;
       // One call at a time: ProfitWell asks to wait for each answer before adding another subscription to a user
       const r = await fetch(`${PROFITWELL_API}/subscriptions/`, { method: 'POST', headers: pwHeaders(), body: JSON.stringify(payload) });
       results.push(r.ok ? { ...row, result: 'added' } : { ...row, result: 'error', error: await pwError(r), sent: { ...payload, email: undefined } });
