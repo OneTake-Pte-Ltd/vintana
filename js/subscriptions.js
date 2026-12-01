@@ -173,7 +173,24 @@ async function syncCharges(relayUrl, platform, cfg, settings, state) {
   }));
   stmts.push({ sql: 'DELETE FROM sub_charges WHERE platform = ? AND charged_on < ?', args: [platform, needed] });
   await inChunks(stmts);
-  return { from: needed, through: today, fetched: items.length, kept: stmts.length - 1 };
+  return { from: needed, through: today, readFrom: from, fetched: items.length, kept: stmts.length - 1 };
+}
+
+// Paddle refunds and chargebacks made from `from` on (and again those still awaiting approval, whose status may have
+// changed). Kept: approved and awaiting approval; a rejected or reversed one is removed.
+const KEEP_ADJUSTMENT = ['approved', 'pending_approval'];
+async function syncAdjustments(relayUrl, from, needed) {
+  const pending = (await query(`SELECT MIN(created_on) AS d FROM sub_adjustments WHERE platform = 'paddle' AND status = 'pending_approval'`)
+    .catch(() => []))[0]?.d;
+  const since = pending && pending < from ? pending : from;
+  const items = await allPages(relayUrl, { platform: 'paddle', kind: 'adjustments', since });
+  const stmts = items.filter(a => a.id && day(a.created_at)).map(a => (KEEP_ADJUSTMENT.includes(a.status) && a.currency && cents(a.amount) !== null
+    ? { sql: `INSERT OR REPLACE INTO sub_adjustments (platform, ext_id, transaction_id, action, status, created_on, currency, amount)
+        VALUES ('paddle', ?, ?, ?, ?, ?, ?, ?)`, args: [a.id, a.transaction_id || null, a.action, a.status, day(a.created_at), a.currency.toUpperCase(), cents(a.amount)] }
+    : { sql: `DELETE FROM sub_adjustments WHERE platform = 'paddle' AND ext_id = ?`, args: [a.id] }));
+  stmts.push({ sql: `DELETE FROM sub_adjustments WHERE platform = 'paddle' AND created_on < ?`, args: [needed] });
+  await inChunks(stmts);
+  return items.length;
 }
 
 let running = null;
@@ -206,6 +223,14 @@ async function doSync() {
     try {
       const charges = await syncCharges(relayUrl, platform, cfgs[platform], settings, prev);
       Object.assign(out, { from: charges.from, through: charges.through, chargesReceived: charges.fetched });
+      // Paddle: refunds and chargebacks, from the same day as the charges
+      if (platform === 'paddle') {
+        try {
+          out.adjustmentsReceived = await syncAdjustments(relayUrl, charges.readFrom, charges.from);
+        } catch (e) {
+          out.errors.push(`Refunds: ${e.message || String(e)}. The Paddle API key needs the "Adjustments: read" permission.`);
+        }
+      }
     } catch (e) {
       out.errors.push(e.message || String(e));
     }
@@ -305,7 +330,7 @@ export async function loadSubscriptionCash(scenarioId, until, settingsArg = null
   const cfgs = payoutSettings(settings?.payout_settings);
   const [subs, charges, { rates }] = await Promise.all([
     query('SELECT * FROM sub_subscriptions').catch(() => []),
-    loadCharges(),
+    Promise.all([loadCharges(), loadAdjustments()]).then(([c, a]) => [...c, ...a]),
     loadChurnRates(scenarioId),
   ]);
   const synced = PLATFORMS.some(p => syncState(settings).platforms?.[p]?.configured);
@@ -331,6 +356,11 @@ export async function loadSubscriptionCash(scenarioId, until, settingsArg = null
   }
   return { synced, payouts, byMonth, firstDay, fxErrors: [...fxErrors] };
 }
+
+// Paddle refunds and chargebacks as charges of the settlement of the day they were made, already in the payout
+// currency and with no fee of their own (a refund keeps the fee of its sale, see the relay)
+const loadAdjustments = () => query(`SELECT platform, ext_id AS id, transaction_id, action, status, created_on AS date, currency, amount
+  FROM sub_adjustments`).then(rows => rows.map(r => ({ ...r, adjustment: true }))).catch(() => []);
 
 const loadCharges = () => query(`SELECT platform, ext_id AS id, charged_on AS date, currency, amount, payout_currency, payout_earnings, payout_fee
   FROM sub_charges`).catch(() => query('SELECT platform, ext_id AS id, charged_on AS date, currency, amount FROM sub_charges')).catch(() => []);
@@ -365,6 +395,12 @@ export async function paddleInPayoutCurrency(charges, cfg, today = localToday())
   const out = [];
   for (const c of charges) {
     if (c.platform !== 'paddle') { out.push(c); continue; }
+    if (c.adjustment) {
+      // A refund or chargeback: its effect on the balance, in the payout currency
+      if (c.currency === payoutCur) out.push({ ...c, sale_currency: null, sale_amount: null, fee: 0, exact: true });
+      else { const r = await rateFor(c.date, c.currency); if (r !== null) out.push({ ...c, currency: payoutCur, amount: Math.round(c.amount * r), sale_currency: null, sale_amount: null, fee: 0, exact: true }); }
+      continue;
+    }
     const sale = { sale_currency: c.currency, sale_amount: c.amount };
     if (c.payout_earnings != null && c.payout_currency === payoutCur) {
       out.push({ ...c, ...sale, currency: payoutCur, amount: c.payout_earnings + (c.payout_fee || 0), fee: c.payout_fee || 0, exact: true });
@@ -396,7 +432,7 @@ export async function settlementDetail(line, settingsArg = null) {
   const settings = settingsArg || await getSettings();
   const cfgs = payoutSettings(settings?.payout_settings);
   const cfg = cfgs[line.platform];
-  const loaded = await loadCharges();
+  const loaded = [...await loadCharges(), ...(line.platform === 'paddle' ? await loadAdjustments() : [])];
   const charges = (line.platform === 'paddle' ? await paddleInPayoutCurrency(loaded, cfg) : loaded)
     .filter(c => c.platform === line.platform && c.date >= addDays(line.from, -10) && c.date <= addDays(line.to, 10));
   const mine = charges.filter(c => c.currency === line.currency && settlementDay(cfg, c.date) === line.nominal)
@@ -407,9 +443,11 @@ export async function settlementDetail(line, settingsArg = null) {
   const rows = mine.map(c => {
     const gross = Math.round(c.amount * rate);
     const fee = c.fee != null ? Math.round(c.fee * rate) : Math.round(c.amount * rate * cfg.pct / 100 + cfg.fixed * 100 * eur);
-    return { id: c.id, date: c.date, sale_currency: c.sale_currency || c.currency, sale_amount: c.sale_amount ?? c.amount,
-      gross, fee, net: gross - fee, exact: !!c.exact };
+    return { id: c.id, date: c.date, sale_currency: c.adjustment ? null : c.sale_currency || c.currency, sale_amount: c.adjustment ? null : c.sale_amount ?? c.amount,
+      gross, fee, net: gross - fee, exact: !!c.exact,
+      adjustment: c.adjustment ? { action: c.action, status: c.status, transaction_id: c.transaction_id } : null };
   });
+  rows.sort((a, b) => !!a.adjustment - !!b.adjustment); // sales first, then refunds and chargebacks
   const actual = rows.reduce((s, r) => s + r.gross, 0);
   return { rows, currency: line.currency, rate, pct: cfg.pct, fixed: cfg.fixed, projected: Math.max(0, (line.gross || 0) - actual),
     estimated: rows.filter(r => !r.exact).length };

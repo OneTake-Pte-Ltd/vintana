@@ -295,7 +295,7 @@ export default {
           'employee_overrides', 'scenario_employees', 'cash_actuals', 'funding_events',
           'bank_accounts', 'bank_balances', 'statement_imports', 'bank_transactions', 'fx_rates',
           'product_families', 'product_lines', 'pw_plans', 'pw_mrr', 'line_growth', 'runway_history',
-          'sub_subscriptions', 'sub_charges', 'sub_churn'];
+          'sub_subscriptions', 'sub_charges', 'sub_churn', 'sub_adjustments'];
         const dump = {};
         const rows = await Promise.all(tables.map(t => query(`SELECT * FROM ${t}`).catch(() => [])));
         tables.forEach((t, i) => { dump[t] = rows[i]; });
@@ -325,7 +325,7 @@ export default {
           const { batch, execute } = await import('../db.js');
           const { runMigrations } = await import('../schema.js');
           const tables = ['bank_transactions', 'statement_imports', 'bank_balances', 'bank_accounts', 'fx_rates', 'runway_history',
-            'sub_subscriptions', 'sub_charges', 'sub_churn', 'line_growth', 'pw_mrr', 'pw_plans', 'product_lines', 'product_families',
+            'sub_subscriptions', 'sub_charges', 'sub_adjustments', 'sub_churn', 'line_growth', 'pw_mrr', 'pw_plans', 'product_lines', 'product_families',
             'funding_events', 'cash_actuals', 'scenario_employees',
             'employee_overrides', 'employees', 'revenue_values', 'revenue_products',
             'expense_values', 'expense_items', 'expense_subcategories', 'expense_categories', 'scenarios', 'settings'];

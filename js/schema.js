@@ -326,6 +326,20 @@ const DDL = [
 
   // Revenue churn per renewal, in %, per platform and billing cycle (monthly, quarterly, yearly). The base scenario
   // holds the defaults; another scenario's row replaces the base one. Without a row, payouts.js DEFAULT_CHURN.
+  // Paddle refunds and chargebacks: what each takes from the payout balance (amount: payout currency cents, negative
+  // when money leaves it), counted in the settlement of the day it was made. status: approved or pending_approval.
+  `CREATE TABLE IF NOT EXISTS sub_adjustments (
+    platform       TEXT NOT NULL,
+    ext_id         TEXT NOT NULL,
+    transaction_id TEXT,
+    action         TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    created_on     TEXT NOT NULL,
+    currency       TEXT NOT NULL,
+    amount         INTEGER NOT NULL,
+    PRIMARY KEY (platform, ext_id)
+  )`,
+
   `CREATE TABLE IF NOT EXISTS sub_churn (
     scenario_id INTEGER NOT NULL REFERENCES scenarios(id) ON DELETE CASCADE,
     platform    TEXT NOT NULL,
@@ -430,7 +444,7 @@ const ADDED_COLUMNS = {
 
 const ADDED_TABLES = ['expense_subcategories', 'bank_accounts', 'bank_balances', 'statement_imports', 'statement_drafts', 'bank_transactions', 'fx_rates', 'live_balances', 'expense_budget_lines',
   'product_families', 'product_lines', 'pw_plans', 'pw_mrr', 'line_growth', 'runway_history',
-  'sub_subscriptions', 'sub_charges', 'sub_churn'];
+  'sub_subscriptions', 'sub_charges', 'sub_churn', 'sub_adjustments'];
 
 // Changes whenever the lists above change, so new upgrades run once on every database, then never again
 const UPGRADES_SIGNATURE = JSON.stringify([ADDED_TABLES, Object.entries(ADDED_COLUMNS).map(([t, c]) => [t, Object.keys(c)])]);
@@ -507,7 +521,7 @@ export async function ensureSchemaUpgrades() {
 export async function resetAllData() {
   const tables = [
     'bank_transactions', 'statement_imports', 'bank_balances', 'bank_accounts', 'fx_rates', 'runway_history',
-    'sub_subscriptions', 'sub_charges', 'sub_churn', 'line_growth', 'pw_mrr', 'pw_plans', 'product_lines', 'product_families',
+    'sub_subscriptions', 'sub_charges', 'sub_adjustments', 'sub_churn', 'line_growth', 'pw_mrr', 'pw_plans', 'product_lines', 'product_families',
     'funding_events', 'cash_actuals', 'scenario_employees',
     'employee_overrides', 'employees', 'revenue_values',
     'revenue_products', 'expense_values', 'expense_items',

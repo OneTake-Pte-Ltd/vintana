@@ -70,12 +70,14 @@
  *                  (available + pending + reserved). One provider failing doesn't fail the other.
  *
  *   POST /v1/subscriptions  Authorization: Bearer <database token>
- *                  body {"platform": "paddle"|"hotmart"|"airwallex", "kind": "subscriptions"|"charges"|"amounts",
+ *                  body {"platform": "paddle"|"hotmart"|"airwallex", "kind": "subscriptions"|"charges"|"amounts"|"adjustments",
  *                  "since"?: ISO date (charges), "cursor"?: string, "ids"?: [Paddle subscription ids] (amounts)}
  *                  One page of active subscriptions or of successful charges since a date, read only, in one shape
  *                  for every platform (see the section below): {"items": [...], "next": cursor | null}.
  *                  Amounts exclude tax. A completed Paddle charge also has "payout": what Paddle adds to the
  *                  balance for it, in the payout currency ({"currency", "earnings", "fee"}; null until completed).
+ *                  "adjustments" (Paddle) gives refunds and chargebacks created since a date, each with its effect
+ *                  on the payout balance ({"currency", "amount"}: negative when money leaves the balance).
  *                  "amounts" gives the next charge of up to 25 Paddle subscriptions, or the
  *                  amount and currency of up to 25 Airwallex invoices (a subscription's latest one).
  *                  "diagnose" describes what each list call returns (field names and types, status counts, errors),
@@ -704,6 +706,7 @@ const PADDLE_CALLS = {
   subscriptions: 'Paddle, list subscriptions (needs Subscriptions: read)',
   subscription: 'Paddle, next charge of a subscription (needs Subscriptions: read)',
   charges: 'Paddle, list transactions (needs Transactions: read)',
+  adjustments: 'Paddle, list refunds and chargebacks (needs Adjustments: read)',
 };
 const HOTMART_CALLS = { subscriptions: 'Hotmart, list subscriptions', charges: 'Hotmart, sales history' };
 const AIRWALLEX_CALLS = {
@@ -754,6 +757,29 @@ async function paddleAmounts(ids: string[]) {
     })));
   }
   return { items: out, next: null };
+}
+
+// Refunds and chargebacks: what each takes from (or gives back to) the payout balance. Paddle lists adjustments newest
+// first, without a date filter, so pages are read until one reaches adjustments older than `since`. A refund takes
+// back its earnings, and Paddle keeps its fee (retained_fee); a chargeback also costs a chargeback fee. A reversal
+// carries negative figures, so the same sum gives it back.
+const PADDLE_ADJUSTMENT_ACTIONS = new Set(['refund', 'chargeback', 'chargeback_reverse']);
+async function paddleAdjustments(since: string, cursor: string | null) {
+  const q = new URLSearchParams({ per_page: '50', order_by: 'id[DESC]' });
+  if (cursor) q.set('after', cursor);
+  const data = await getJson(`${PADDLE_URL}/adjustments?${q}`, paddleHeaders(), PADDLE_CALLS.adjustments);
+  const rows = data?.data || [];
+  const items = rows.filter((a: any) => PADDLE_ADJUSTMENT_ACTIONS.has(a?.action) && (isoOrNull(a.created_at) || '') >= since).map((a: any) => {
+    const po = a?.payout_totals;
+    const cur = String(po?.currency_code || '').toUpperCase();
+    const minor = (v: any) => num(v) ?? 0;
+    const effect = po && cur ? -(minor(po.earnings) + minor(po.retained_fee) + minor(po?.chargeback_fee?.amount)) : null;
+    return { id: String(a.id), transaction_id: String(a.transaction_id || ''), action: String(a.action), status: String(a.status || ''),
+      created_at: isoOrNull(a.created_at), currency: cur, amount: effect === null ? null : fromMinor(effect, cur) };
+  });
+  const oldest = rows.length ? isoOrNull(rows[rows.length - 1]?.created_at) : null;
+  const more = data?.meta?.pagination?.has_more && oldest && oldest >= since;
+  return { items, next: more ? paddleAfter(data.meta) : null };
 }
 
 async function paddleCharges(since: string, cursor: string | null) {
@@ -926,6 +952,8 @@ async function diagnose(platform: string) {
       counts: ['billing_cycle.interval', 'billing_cycle.frequency', 'scheduled_change.action', 'currency_code'] });
     calls.push({ label: PADDLE_CALLS.charges, url: `${PADDLE_URL}/transactions?status=completed,paid&per_page=50&billed_at[GTE]=${encodeURIComponent(since)}`, headers: paddleHeaders,
       counts: ['origin', 'currency_code'] });
+    calls.push({ label: PADDLE_CALLS.adjustments, url: `${PADDLE_URL}/adjustments?per_page=50`, headers: paddleHeaders,
+      counts: ['action', 'status'] });
   } else if (platform === 'hotmart') {
     calls.push({ label: HOTMART_CALLS.subscriptions, url: `${HOTMART_URL}/subscriptions?status=ACTIVE&max_results=50&accession_date=${Date.UTC(2010, 0, 1)}&end_accession_date=${now}`,
       headers: hotmartHeaders, counts: ['status', 'plan.recurrency_period', 'price.currency_code'] });
@@ -974,6 +1002,10 @@ async function handleSubscriptions(body: any, origin: string | null) {
       if (!since) return json({ error: 'BAD_REQUEST', message: 'since must be a date' }, 400, origin);
       return json(await ({ paddle: paddleCharges, hotmart: hotmartCharges, airwallex: airwallexCharges } as any)[platform](since, cursor), 200, origin);
     }
+    if (kind === 'adjustments' && platform === 'paddle') {
+      if (!since) return json({ error: 'BAD_REQUEST', message: 'since must be a date' }, 400, origin);
+      return json(await paddleAdjustments(since, cursor), 200, origin);
+    }
     if (kind === 'amounts' && (platform === 'paddle' || platform === 'airwallex')) {
       const ids = body.ids;
       const pattern = platform === 'paddle' ? /^sub_[a-z0-9]+$/ : /^[A-Za-z0-9_-]{1,100}$/;
@@ -983,7 +1015,7 @@ async function handleSubscriptions(body: any, origin: string | null) {
       return json(await (platform === 'paddle' ? paddleAmounts(ids) : airwallexAmounts(ids)), 200, origin);
     }
     if (kind === 'diagnose') return json(await diagnose(platform), 200, origin);
-    return json({ error: 'BAD_REQUEST', message: 'kind must be subscriptions, charges, diagnose or (Paddle, Airwallex) amounts' }, 400, origin);
+    return json({ error: 'BAD_REQUEST', message: 'kind must be subscriptions, charges, diagnose, (Paddle) adjustments or (Paddle, Airwallex) amounts' }, 400, origin);
   } catch (e) {
     console.log(`${platform} ${kind} failed`); // no amounts, no tokens in the logs
     const message = e instanceof UpstreamError ? e.message : `${platform} could not be reached. Try again in a moment.`;

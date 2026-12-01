@@ -459,7 +459,10 @@ export default {
                   <tr v-for="r in detail.rows" :key="r.id">
                     <td class="px-3 py-1.5 whitespace-nowrap text-gray-700">{{ shortDay(r.date) }}</td>
                     <td class="px-3 py-1.5 font-mono text-xs text-gray-600 select-all">{{ r.id }}</td>
-                    <td class="px-3 py-1.5 text-right tabular-nums">{{ money(r.sale_amount, r.sale_currency) }}</td>
+                    <td v-if="r.adjustment" class="px-3 py-1.5 text-right text-xs text-red-700" :title="r.adjustment.transaction_id ? 'Of sale ' + r.adjustment.transaction_id : ''">
+                      {{ { refund: 'Refund', chargeback: 'Chargeback', chargeback_reverse: 'Chargeback reversed' }[r.adjustment.action] || r.adjustment.action }}{{ r.adjustment.status === 'pending_approval' ? ', awaiting approval' : '' }}
+                    </td>
+                    <td v-else class="px-3 py-1.5 text-right tabular-nums">{{ money(r.sale_amount, r.sale_currency) }}</td>
                     <td class="px-3 py-1.5 text-right tabular-nums text-gray-500">{{ formatCents(r.fee) }}</td>
                     <td class="px-3 py-1.5 text-right tabular-nums">
                       {{ formatCents(r.net) }}<span v-if="!r.exact && detail.line.platform === 'paddle'" class="ml-1 text-[11px] text-amber-700" title="Not completed in Paddle yet: estimated">est.</span>
@@ -469,7 +472,7 @@ export default {
                 </tbody>
                 <tfoot v-if="detail.rows.length">
                   <tr class="border-t border-gray-200 font-semibold">
-                    <td class="px-3 py-2" colspan="3">{{ detail.rows.length }} sale{{ detail.rows.length !== 1 ? 's' : '' }}</td>
+                    <td class="px-3 py-2" colspan="3">{{ detail.rows.filter(r => !r.adjustment).length }} sale{{ detail.rows.filter(r => !r.adjustment).length !== 1 ? 's' : '' }}<template v-if="detail.rows.some(r => r.adjustment)">, {{ detail.rows.filter(r => r.adjustment).length }} refund{{ detail.rows.filter(r => r.adjustment).length !== 1 ? 's' : '' }} or chargeback{{ detail.rows.filter(r => r.adjustment).length !== 1 ? 's' : '' }}</template></td>
                     <td class="px-3 py-2 text-right tabular-nums">{{ formatCents(detailTotals.fee) }}</td>
                     <td class="px-3 py-2 text-right tabular-nums">{{ formatCents(detailTotals.net) }}</td>
                   </tr>
@@ -479,6 +482,7 @@ export default {
             <ul class="mt-3 space-y-1 text-xs text-gray-500">
               <template v-if="detail.line.platform === 'paddle'">
                 <li v-if="detail.estimated < detail.rows.length">Fee and amount received: {{ detail.line.company }}'s own figures for each completed sale, in {{ detail.currency }}.</li>
+                <li v-if="detail.rows.some(r => r.adjustment)">Refunds and chargebacks made in this period are taken from it, as Paddle does: Paddle keeps its fee on a refunded sale.</li>
                 <li v-if="detail.estimated">{{ detail.estimated }} sale{{ detail.estimated !== 1 ? 's are' : ' is' }} not completed in Paddle yet (est.): estimated from what Paddle kept on your recent completed sales.</li>
               </template>
               <template v-else>
