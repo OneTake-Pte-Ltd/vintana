@@ -177,8 +177,32 @@ export function cashSourceText(position) {
 // Bank months: months in which every account has a statement covering the whole month. Their flows come from the
 // bank (Cash Flow, Revenue).
 export function bankMonths(months, accounts, imports) {
-  const covers = (i, m) => i.period_start <= `${m}-01` && i.period_end >= monthEnd(m);
-  return new Set(months.filter(m => accounts.length && accounts.every(a => imports.some(i => i.account_id === a.id && covers(i, m)))));
+  return new Set(months.filter(m => {
+    const open = accounts.filter(a => accountOpenIn(a, m));
+    return open.length && open.every(a => accountCovers(a, imports, m));
+  }));
+}
+
+// True when an account existed in `month` (between its opened and closed months, when they are set)
+export const accountOpenIn = (a, month) => (!a.opened_month || month >= a.opened_month) && (!a.closed_month || month <= a.closed_month);
+
+const nextDay = iso => { const d = new Date(iso + 'T00:00:00'); d.setDate(d.getDate() + 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+
+// True when an account's statements, together, cover the whole of `month` (several statements can share a month).
+// In the month it was opened or closed, it only needs statements up to its last day or from its first.
+export function accountCovers(a, imports, month) {
+  const from = month === a.opened_month ? null : `${month}-01`;
+  const to = month === a.closed_month ? null : monthEnd(month);
+  const spans = imports.filter(i => i.account_id === a.id && i.period_start <= monthEnd(month) && i.period_end >= `${month}-01`)
+    .map(i => [i.period_start, i.period_end]).sort((x, y) => x[0].localeCompare(y[0]));
+  if (!spans.length) return false;
+  let reach = from === null ? spans[0][0] : from;
+  if (spans[0][0] > reach) return false;
+  for (const [s, e] of spans) {
+    if (s > nextDay(reach)) return false; // a day or more no statement covers
+    if (e > reach) reach = e;
+  }
+  return to === null || reach >= to;
 }
 
 // Money received from customers in each bank month among `months`, in reporting cents: { month: cents }

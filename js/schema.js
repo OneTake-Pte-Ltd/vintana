@@ -411,6 +411,8 @@ const ADDED_COLUMNS = {
   },
   bank_accounts: {
     live_source: 'TEXT', // null: matched automatically; 'none'; or 'wise:<ref>' / 'airwallex:<ref>'
+    opened_month: 'TEXT', // YYYY-MM: the account needs statements only from this month...
+    closed_month: 'TEXT', // ...to this one (both optional)
   },
   funding_events: {
     is_actual: 'INTEGER NOT NULL DEFAULT 0',
