@@ -32,7 +32,6 @@ export default {
     const accounts = ref([]);
     const balances = ref({});
     const totalsByMonth = ref({});
-    const bankMonths = ref(new Set());
     const fxErrors = ref([]);
     const months = ref([]);
 
@@ -107,7 +106,6 @@ export default {
 
         // Bank months: every account has a statement covering the whole month. Their flows come from the bank.
         const bankSet = bankMonths(ms, acc, imports);
-        bankMonths.value = bankSet;
         const bankLines = bankSet.size ? await query(`SELECT bt.month, bt.kind, bt.amount_reporting AS amount, ec.name AS category, e.department
             FROM bank_transactions bt
             LEFT JOIN expense_items ei ON ei.id = bt.expense_item_id
