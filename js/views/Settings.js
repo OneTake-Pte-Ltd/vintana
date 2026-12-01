@@ -507,7 +507,10 @@ export default {
       catch (e) { pwError.value = e.message; }
       finally { pwBusy.value = ''; }
     };
-    const pwMoney = r => (r.value === null || r.value === undefined ? '' : `${(r.value / 100).toLocaleString('en-GB', { minimumFractionDigits: 2 })} ${String(r.currency || '').toUpperCase()}`);
+    const pwAmount = (cents, cur) => `${(cents / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${String(cur || '').toUpperCase()}`;
+    // What ProfitWell records, per month or year; the charge itself when it was converted
+    const pwMoney = r => (r.value === null || r.value === undefined ? '' : `${pwAmount(r.value, r.currency)} / ${r.interval === 'year' ? 'yr' : 'mo'}`);
+    const pwCharge = r => (r.charge && r.charge.amount !== r.value ? `charged ${pwAmount(r.charge.amount, r.currency)} every ${r.charge.cycle.toLowerCase()}` : '');
     const pwDay = iso => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
     const skippedText = st => Object.entries(st?.skipped || {}).map(([why, n]) => `${n} ${why}`).join('; ');
     const fmtDay = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
@@ -724,7 +727,7 @@ export default {
       liveRows, liveConfigured, liveError, liveRefreshing, refreshLive, liveLastFetch, liveOptions, liveDisplay, LIVE_SOURCES, showTokenHash, copyTokenHash,
       expCategories, subcategories, subUsage, newSub, expCategoryOptions, subsOf, closeWarning,
       PLATFORMS, PLATFORM_LABELS, platformForm, platformHealth, platformCounts, platformState, platformSyncing, syncPlatforms, windowHelp,
-      diagnosis, diagnose, copyDiagnosis, skippedText, pwRows, pwBusy, pwError, pwReady, pwRun, pwMoney, pwDay,
+      diagnosis, diagnose, copyDiagnosis, skippedText, pwRows, pwBusy, pwError, pwReady, pwRun, pwMoney, pwCharge, pwDay,
       addSubcategory, updateSubcategory, deleteSubcategory,
     };
   },
@@ -834,7 +837,7 @@ export default {
                     <td class="px-2 py-1.5">{{ r.email }}</td>
                     <td class="px-2 py-1.5">{{ r.plan }}</td>
                     <td class="px-2 py-1.5">{{ r.interval }}</td>
-                    <td class="px-2 py-1.5 text-right whitespace-nowrap">{{ pwMoney(r) }}</td>
+                    <td class="px-2 py-1.5 text-right whitespace-nowrap">{{ pwMoney(r) }}<div v-if="pwCharge(r)" class="text-gray-400">{{ pwCharge(r) }}</div></td>
                     <td class="px-2 py-1.5 whitespace-nowrap">{{ pwDay(r.start) }}</td>
                     <td class="px-2 py-1.5">{{ r.existing && r.existing.found ? 'Existing customer' : 'New customer' }}</td>
                     <td class="px-2 py-1.5">
