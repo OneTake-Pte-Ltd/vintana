@@ -420,6 +420,12 @@ const ADDED_COLUMNS = {
   sub_subscriptions: {
     amount_key: 'TEXT',
   },
+  // A completed Paddle charge: what Paddle added to the balance for it, in the payout currency (cents)
+  sub_charges: {
+    payout_currency: 'TEXT',
+    payout_earnings: 'INTEGER',
+    payout_fee: 'INTEGER',
+  },
 };
 
 const ADDED_TABLES = ['expense_subcategories', 'bank_accounts', 'bank_balances', 'statement_imports', 'statement_drafts', 'bank_transactions', 'fx_rates', 'live_balances', 'expense_budget_lines',

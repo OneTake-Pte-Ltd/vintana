@@ -225,7 +225,7 @@ export default {
     const money = (cents, cur) => formatCents(cents, cur);
     const detailTotals = computed(() => {
       const rows = detail.value?.rows || [];
-      return { amount: rows.reduce((s, r) => s + r.amount, 0), reporting: rows.reduce((s, r) => s + r.reporting, 0), fee: rows.reduce((s, r) => s + r.fee, 0) };
+      return { fee: rows.reduce((s, r) => s + r.fee, 0), net: rows.reduce((s, r) => s + r.net, 0) };
     });
     const open = c => {
       if (isIn(c)) { openSettlement(c); return; }
@@ -441,7 +441,7 @@ export default {
       <div v-if="detail" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 md:p-4" @click.self="detail = null" @keydown.esc="detail = null">
         <div class="bg-white rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-4 md:p-6" role="dialog" aria-modal="true" aria-labelledby="settlement-title">
           <h3 id="settlement-title" class="text-lg font-semibold text-gray-900">{{ detail.line.name }}, {{ fmtDate(detail.line.date) }}</h3>
-          <p class="text-sm text-gray-500 mt-1 mb-4">Sales charged {{ shortDay(detail.line.from) }} to {{ shortDay(detail.line.to) }} in {{ detail.line.currency }}, as downloaded from {{ detail.line.company }}. Search an id in {{ detail.line.company }} to compare a sale with its statement.</p>
+          <p class="text-sm text-gray-500 mt-1 mb-4">Sales charged {{ shortDay(detail.line.from) }} to {{ shortDay(detail.line.to) }}, as downloaded from {{ detail.line.company }}. Search an id in {{ detail.line.company }} to compare a sale with its statement.</p>
           <div v-if="detail.loading" class="py-8 text-center text-gray-400">Loading...</div>
           <template v-else>
             <div class="overflow-x-auto border border-gray-200 rounded-lg">
@@ -450,36 +450,42 @@ export default {
                   <tr class="bg-gray-50 text-left text-xs text-gray-500 uppercase">
                     <th class="px-3 py-2 font-medium">Date</th>
                     <th class="px-3 py-2 font-medium">{{ detail.line.company }} id</th>
-                    <th class="px-3 py-2 font-medium text-right">Excl. VAT</th>
-                    <th v-if="detail.currency !== 'EUR'" class="px-3 py-2 font-medium text-right">In EUR</th>
+                    <th class="px-3 py-2 font-medium text-right">Customer paid <span class="normal-case font-normal">(excl. VAT)</span></th>
                     <th class="px-3 py-2 font-medium text-right">Fee</th>
+                    <th class="px-3 py-2 font-medium text-right">You receive</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100">
                   <tr v-for="r in detail.rows" :key="r.id">
                     <td class="px-3 py-1.5 whitespace-nowrap text-gray-700">{{ shortDay(r.date) }}</td>
                     <td class="px-3 py-1.5 font-mono text-xs text-gray-600 select-all">{{ r.id }}</td>
-                    <td class="px-3 py-1.5 text-right tabular-nums">{{ money(r.amount, detail.currency) }}</td>
-                    <td v-if="detail.currency !== 'EUR'" class="px-3 py-1.5 text-right tabular-nums">{{ formatCents(r.reporting) }}</td>
+                    <td class="px-3 py-1.5 text-right tabular-nums">{{ money(r.sale_amount, r.sale_currency) }}</td>
                     <td class="px-3 py-1.5 text-right tabular-nums text-gray-500">{{ formatCents(r.fee) }}</td>
+                    <td class="px-3 py-1.5 text-right tabular-nums">
+                      {{ formatCents(r.net) }}<span v-if="!r.exact && detail.line.platform === 'paddle'" class="ml-1 text-[11px] text-amber-700" title="Not completed in Paddle yet: estimated">est.</span>
+                    </td>
                   </tr>
                   <tr v-if="!detail.rows.length"><td colspan="5" class="px-3 py-6 text-center text-gray-400">No sale downloaded for these dates.</td></tr>
                 </tbody>
                 <tfoot v-if="detail.rows.length">
                   <tr class="border-t border-gray-200 font-semibold">
-                    <td class="px-3 py-2" colspan="2">{{ detail.rows.length }} sale{{ detail.rows.length !== 1 ? 's' : '' }}</td>
-                    <td class="px-3 py-2 text-right tabular-nums">{{ money(detailTotals.amount, detail.currency) }}</td>
-                    <td v-if="detail.currency !== 'EUR'" class="px-3 py-2 text-right tabular-nums">{{ formatCents(detailTotals.reporting) }}</td>
+                    <td class="px-3 py-2" colspan="3">{{ detail.rows.length }} sale{{ detail.rows.length !== 1 ? 's' : '' }}</td>
                     <td class="px-3 py-2 text-right tabular-nums">{{ formatCents(detailTotals.fee) }}</td>
+                    <td class="px-3 py-2 text-right tabular-nums">{{ formatCents(detailTotals.net) }}</td>
                   </tr>
                 </tfoot>
               </table>
             </div>
             <ul class="mt-3 space-y-1 text-xs text-gray-500">
-              <li>Amount of each sale: what the customer paid after discounts, excluding VAT.</li>
-              <li v-if="detail.currency !== 'EUR'">Converted at 1 {{ detail.currency }} = {{ detail.rate.toFixed(4) }} EUR (European Central Bank).</li>
-              <li>Fee deducted by Vintana: {{ detail.pct }}% + {{ formatCents(Math.round(detail.fixed * 100), 'EUR') }} per sale (Settings > Subscription platforms), not the fee {{ detail.line.company }} actually charges.</li>
-              <li v-if="detail.projected > 0">Plus {{ formatCents(detail.projected) }} of renewals not charged yet, estimated from active subscriptions.</li>
+              <template v-if="detail.line.platform === 'paddle'">
+                <li v-if="detail.estimated < detail.rows.length">Fee and amount received: {{ detail.line.company }}'s own figures for each completed sale, in {{ detail.currency }}.</li>
+                <li v-if="detail.estimated">{{ detail.estimated }} sale{{ detail.estimated !== 1 ? 's are' : ' is' }} not completed in Paddle yet (est.): estimated from what Paddle kept on your recent completed sales.</li>
+              </template>
+              <template v-else>
+                <li>Amount of each sale: what the customer paid after discounts, excluding VAT, converted at the European Central Bank rate.</li>
+                <li>Fee deducted by Vintana: {{ detail.pct }}% + {{ formatCents(Math.round(detail.fixed * 100), 'EUR') }} per sale (Settings > Subscription platforms).</li>
+              </template>
+              <li v-if="detail.projected > 0">Plus renewals not charged yet, estimated from active subscriptions: {{ formatCents(detail.projected) }} before fees.</li>
               <li class="text-gray-700">Expected: {{ formatCents(detail.line.gross) }} minus {{ formatCents(detail.line.fees) }} fees = <strong>{{ formatCents(detail.line.amount) }}</strong>.</li>
             </ul>
           </template>

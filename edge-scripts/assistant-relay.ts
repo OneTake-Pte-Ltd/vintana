@@ -74,7 +74,9 @@
  *                  "since"?: ISO date (charges), "cursor"?: string, "ids"?: [Paddle subscription ids] (amounts)}
  *                  One page of active subscriptions or of successful charges since a date, read only, in one shape
  *                  for every platform (see the section below): {"items": [...], "next": cursor | null}.
- *                  Amounts exclude tax. "amounts" gives the next charge of up to 25 Paddle subscriptions, or the
+ *                  Amounts exclude tax. A completed Paddle charge also has "payout": what Paddle adds to the
+ *                  balance for it, in the payout currency ({"currency", "earnings", "fee"}; null until completed).
+ *                  "amounts" gives the next charge of up to 25 Paddle subscriptions, or the
  *                  amount and currency of up to 25 Airwallex invoices (a subscription's latest one).
  *                  "diagnose" describes what each list call returns (field names and types, status counts, errors),
  *                  without ids, names, emails or amounts.
@@ -762,8 +764,13 @@ async function paddleCharges(since: string, cursor: string | null) {
     const totals = t?.details?.totals || {};
     const currency = String(totals.currency_code || t.currency_code || '').toUpperCase();
     const total = num(totals.total), tax = num(totals.tax) ?? 0;
+    // What Paddle adds to the balance, after its fee, in the payout currency (null until the transaction is completed)
+    const po = t?.details?.payout_totals;
+    const poCur = String(po?.currency_code || '').toUpperCase();
+    const earnings = po ? fromMinor(po.earnings, poCur) : null;
     return { id: String(t.id), charged_at: isoOrNull(t.billed_at) || isoOrNull(t.created_at), currency,
-      amount: total === null ? null : fromMinor(total - tax, currency) };
+      amount: total === null ? null : fromMinor(total - tax, currency),
+      payout: po && poCur && earnings !== null ? { currency: poCur, earnings, fee: fromMinor(po.fee, poCur) ?? 0 } : null };
   }).filter((c: any) => c.charged_at && c.amount);
   return { items, next: data?.meta?.pagination?.has_more ? paddleAfter(data.meta) : null };
 }

@@ -8,7 +8,7 @@
 import { query, batch, getCredentials } from './db.js';
 import { getBaseScenarioId, getSettings, updateSettings } from './schema.js';
 import { getRate } from './bank.js';
-import { currentMonth, nextMonth, addMonths } from './utils.js';
+import { currentMonth, nextMonth, addMonths, getReportingCurrency } from './utils.js';
 import {
   PLATFORMS, PLATFORM_LABELS, CYCLES, DEFAULT_CHURN, payoutSettings, chargesNeededFrom, projectCharges, groupSettlements,
   settle, addDays, localToday, dayToDate, settlementDay,
@@ -156,12 +156,20 @@ async function syncSubscriptionList(relayUrl, platform) {
 async function syncCharges(relayUrl, platform, cfg, settings, state) {
   const today = localToday();
   const needed = chargesNeededFrom(cfg, firstOpenDay(settings));
-  // Top up from the last sync (a few days back, for late charges), unless older charges are now needed
-  const from = state?.from && state.from <= needed && state.through ? addDays(state.through, -3) : needed;
+  // Top up from the last sync (a few days back, for late charges), unless older charges are now needed. Paddle:
+  // also from the oldest charge without its payout figures yet (paid but not completed when it was read)
+  let from = state?.from && state.from <= needed && state.through ? addDays(state.through, -3) : needed;
+  if (platform === 'paddle') {
+    const open = (await query(`SELECT MIN(charged_on) AS d FROM sub_charges WHERE platform = 'paddle' AND payout_earnings IS NULL
+      AND charged_on >= ?`, [needed]).catch(() => []))[0]?.d;
+    if (open && open < from) from = open;
+  }
   const items = await allPages(relayUrl, { platform, kind: 'charges', since: from });
   const stmts = items.filter(c => c.id && c.currency && day(c.charged_at) && cents(c.amount) > 0).map(c => ({
-    sql: 'INSERT OR REPLACE INTO sub_charges (platform, ext_id, charged_on, currency, amount) VALUES (?, ?, ?, ?, ?)',
-    args: [platform, c.id, day(c.charged_at), c.currency.toUpperCase(), cents(c.amount)],
+    sql: `INSERT OR REPLACE INTO sub_charges (platform, ext_id, charged_on, currency, amount, payout_currency, payout_earnings, payout_fee)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [platform, c.id, day(c.charged_at), c.currency.toUpperCase(), cents(c.amount),
+      c.payout?.currency ? c.payout.currency.toUpperCase() : null, c.payout ? cents(c.payout.earnings) : null, c.payout ? cents(c.payout.fee) ?? 0 : null],
   }));
   stmts.push({ sql: 'DELETE FROM sub_charges WHERE platform = ? AND charged_on < ?', args: [platform, needed] });
   await inChunks(stmts);
@@ -297,12 +305,12 @@ export async function loadSubscriptionCash(scenarioId, until, settingsArg = null
   const cfgs = payoutSettings(settings?.payout_settings);
   const [subs, charges, { rates }] = await Promise.all([
     query('SELECT * FROM sub_subscriptions').catch(() => []),
-    query('SELECT platform, charged_on AS date, currency, amount FROM sub_charges').catch(() => []),
+    loadCharges(),
     loadChurnRates(scenarioId),
   ]);
   const synced = PLATFORMS.some(p => syncState(settings).platforms?.[p]?.configured);
   const projected = projectCharges(subs, rates, today, until);
-  const groups = groupSettlements([...charges, ...projected], cfgs).filter(p => p.date >= firstDay && p.date <= until);
+  const groups = groupSettlements(await paddleInPayoutCurrency([...charges, ...projected], cfgs.paddle, today), cfgs).filter(p => p.date >= firstDay && p.date <= until);
 
   // Exchange rates: the settlement month's, or the latest one for future months
   const cm = currentMonth();
@@ -324,6 +332,53 @@ export async function loadSubscriptionCash(scenarioId, until, settingsArg = null
   return { synced, payouts, byMonth, firstDay, fxErrors: [...fxErrors] };
 }
 
+const loadCharges = () => query(`SELECT platform, ext_id AS id, charged_on AS date, currency, amount, payout_currency, payout_earnings, payout_fee
+  FROM sub_charges`).catch(() => query('SELECT platform, ext_id AS id, charged_on AS date, currency, amount FROM sub_charges')).catch(() => []);
+
+// Paddle pays once a month, in its payout currency, what it reports for each completed sale: its earnings after its
+// fee, converted at its own rate (payout_earnings, payout_fee). Paddle charges become charges in that currency, with
+// that amount (earnings + fee) and fee. A sale not completed yet, or a renewal to come, is converted at the European
+// Central Bank rate, and Paddle keeps the same share of it as of the sales it completed over the last 90 days (its
+// fee, and its exchange margin); with none yet, the fee rule of Settings. Other platforms' charges are unchanged.
+// Each Paddle charge also keeps what the customer paid (`sale_currency`, `sale_amount`) and `exact` (Paddle's figures).
+export async function paddleInPayoutCurrency(charges, cfg, today = localToday()) {
+  const paddle = charges.filter(c => c.platform === 'paddle');
+  if (!paddle.length) return charges;
+  const done = paddle.filter(c => c.payout_earnings != null && c.payout_currency);
+  const payoutCur = done.length ? done[done.length - 1].payout_currency : getReportingCurrency();
+  const cm = currentMonth();
+  const rateFor = (date, cur) => getRate(date.slice(0, 7) > cm ? cm : date.slice(0, 7), cur, payoutCur).catch(() => null);
+  // Share Paddle keeps of a sale (excl. VAT, at the European Central Bank rate), from its recent completed sales
+  let kept = null;
+  const recent = done.filter(c => c.payout_currency === payoutCur && c.date >= addDays(today, -90));
+  if (recent.length) {
+    let sales = 0, earned = 0;
+    for (const c of recent) {
+      const r = await rateFor(c.date, c.currency);
+      if (r === null) continue;
+      sales += c.amount * r;
+      earned += c.payout_earnings;
+    }
+    if (sales > 0) kept = 1 - earned / sales;
+  }
+  const eur = await rateFor(today, 'EUR');
+  const out = [];
+  for (const c of charges) {
+    if (c.platform !== 'paddle') { out.push(c); continue; }
+    const sale = { sale_currency: c.currency, sale_amount: c.amount };
+    if (c.payout_earnings != null && c.payout_currency === payoutCur) {
+      out.push({ ...c, ...sale, currency: payoutCur, amount: c.payout_earnings + (c.payout_fee || 0), fee: c.payout_fee || 0, exact: true });
+      continue;
+    }
+    const r = await rateFor(c.date, c.currency);
+    if (r === null) continue; // no exchange rate: left out, as for other settlements
+    const gross = Math.round(c.amount * r);
+    const fee = kept !== null ? Math.round(gross * kept) : Math.round(gross * cfg.pct / 100 + cfg.fixed * 100 * (eur ?? 1));
+    out.push({ ...c, ...sale, currency: payoutCur, amount: gross, fee, exact: false });
+  }
+  return out;
+}
+
 // Settlements from today to `days` days ahead, as calendar lines next to the charges (charges.js)
 export async function loadUpcomingPayouts(scenarioId, days, settings = null) {
   const today = localToday();
@@ -333,25 +388,31 @@ export async function loadUpcomingPayouts(scenarioId, days, settings = null) {
 }
 
 // The sales behind a settlement line (payoutLine), to check them against the platform's own statement: each charge
-// already made, with its id on the platform, its amount excl. VAT in the customer's currency, that amount in the
-// reporting currency and the fee Vintana deducts for it; plus the share of the line that is projected renewals.
-// Amounts in cents. { rows: [{ id, date, amount, reporting, fee }], currency, rate, pct, fixed, projected }
+// already made, with its id on the platform, what the customer paid (excl. VAT, in their currency), the fee and what
+// the platform pays for it, in the settlement's currency; plus the part of the line that is renewals to come.
+// Paddle: its own figures for completed sales (`exact`), else an estimate. Amounts in cents.
+// { rows: [{ id, date, sale_currency, sale_amount, gross, fee, net, exact }], currency, rate, pct, fixed, projected, kept }
 export async function settlementDetail(line, settingsArg = null) {
   const settings = settingsArg || await getSettings();
-  const cfg = payoutSettings(settings?.payout_settings)[line.platform];
-  const charges = await query(`SELECT ext_id AS id, charged_on AS date, amount FROM sub_charges
-    WHERE platform = ? AND currency = ? AND charged_on >= ? AND charged_on <= ? ORDER BY charged_on, ext_id`,
-    [line.platform, line.currency, addDays(line.from, -10), addDays(line.to, 10)]);
-  const mine = charges.filter(c => settlementDay(cfg, c.date) === line.nominal);
+  const cfgs = payoutSettings(settings?.payout_settings);
+  const cfg = cfgs[line.platform];
+  const loaded = await loadCharges();
+  const charges = (line.platform === 'paddle' ? await paddleInPayoutCurrency(loaded, cfg) : loaded)
+    .filter(c => c.platform === line.platform && c.date >= addDays(line.from, -10) && c.date <= addDays(line.to, 10));
+  const mine = charges.filter(c => c.currency === line.currency && settlementDay(cfg, c.date) === line.nominal)
+    .sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
   const cm = currentMonth();
   const month = line.month > cm ? cm : line.month; // the rate the line itself was converted at
   const [rate, eur] = await Promise.all([getRate(month, line.currency), getRate(month, 'EUR')]);
   const rows = mine.map(c => {
-    const reporting = Math.round(c.amount * rate);
-    return { ...c, reporting, fee: Math.round(c.amount * rate * cfg.pct / 100 + cfg.fixed * 100 * eur) };
+    const gross = Math.round(c.amount * rate);
+    const fee = c.fee != null ? Math.round(c.fee * rate) : Math.round(c.amount * rate * cfg.pct / 100 + cfg.fixed * 100 * eur);
+    return { id: c.id, date: c.date, sale_currency: c.sale_currency || c.currency, sale_amount: c.sale_amount ?? c.amount,
+      gross, fee, net: gross - fee, exact: !!c.exact };
   });
-  const actual = rows.reduce((s, r) => s + r.reporting, 0);
-  return { rows, currency: line.currency, rate, pct: cfg.pct, fixed: cfg.fixed, projected: Math.max(0, (line.gross || 0) - actual) };
+  const actual = rows.reduce((s, r) => s + r.gross, 0);
+  return { rows, currency: line.currency, rate, pct: cfg.pct, fixed: cfg.fixed, projected: Math.max(0, (line.gross || 0) - actual),
+    estimated: rows.filter(r => !r.exact).length };
 }
 
 // A settlement as a line of the Cash Calendar: money in, so kind 'payout'
