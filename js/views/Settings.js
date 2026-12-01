@@ -1,7 +1,7 @@
 import { clearCredentials, getCredentials, query, execute, batch } from '../db.js';
 import { CURRENCIES, monthLabelFull, currentMonth, prevMonth } from '../utils.js';
 import { PLATFORMS, PLATFORM_LABELS, payoutSettings, describeWindow, localToday } from '../payouts.js';
-import { syncSubscriptions, syncState, cacheSummary, diagnosePlatform, airwallexToProfitwell } from '../subscriptions.js';
+import { syncSubscriptions, syncState, cacheSummary, diagnosePlatform } from '../subscriptions.js';
 import { loadCategoryLookups, categoryOptions } from '../expenses.js';
 import { PROVIDERS, DEFAULT_MODEL, DEFAULT_RELAY_URL, sha256Hex, fetchModels, relayHealth } from '../assistant.js';
 import { getSettings, updateSettings, resetAllData } from '../schema.js';
@@ -494,24 +494,6 @@ export default {
       try { await navigator.clipboard.writeText(diagnosis.value[p].text); toast('Copied', 'success'); }
       catch { toast('Copy failed; select the text and copy it by hand', 'error'); }
     };
-    // TEMPORARY: add the Airwallex subscriptions to ProfitWell once (remove with the next PR)
-    const pwRows = ref(null);   // preview, then results: [{ id, email, plan, interval, currency, value, start, existing, problems, result?, error? }]
-    const pwBusy = ref('');     // 'preview' | 'add'
-    const pwError = ref('');
-    const pwReady = computed(() => (pwRows.value || []).filter(r => !r.problems?.length && !r.result));
-    const pwRun = async kind => {
-      if (kind === 'profitwell_add' && !confirm(`Add ${pwReady.value.length} Airwallex subscription${pwReady.value.length === 1 ? '' : 's'} to ProfitWell? This can't be undone from Vintana.`)) return;
-      pwBusy.value = kind === 'profitwell_add' ? 'add' : 'preview';
-      pwError.value = '';
-      try { pwRows.value = await airwallexToProfitwell(kind); }
-      catch (e) { pwError.value = e.message; }
-      finally { pwBusy.value = ''; }
-    };
-    const pwAmount = (cents, cur) => `${(cents / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${String(cur || '').toUpperCase()}`;
-    // What ProfitWell records, per month or year; the charge itself when it was converted
-    const pwMoney = r => (r.value === null || r.value === undefined ? '' : `${pwAmount(r.value, r.currency)} / ${r.interval === 'year' ? 'yr' : 'mo'}`);
-    const pwCharge = r => (r.charge && r.charge.amount !== r.value ? `charged ${pwAmount(r.charge.amount, r.currency)} every ${r.charge.cycle.toLowerCase()}` : '');
-    const pwDay = iso => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
     const skippedText = st => Object.entries(st?.skipped || {}).map(([why, n]) => `${n} ${why}`).join('; ');
     const fmtDay = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
     const fmtDayLong = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
@@ -727,7 +709,7 @@ export default {
       liveRows, liveConfigured, liveError, liveRefreshing, refreshLive, liveLastFetch, liveOptions, liveDisplay, LIVE_SOURCES, showTokenHash, copyTokenHash,
       expCategories, subcategories, subUsage, newSub, expCategoryOptions, subsOf, closeWarning,
       PLATFORMS, PLATFORM_LABELS, platformForm, platformHealth, platformCounts, platformState, platformSyncing, syncPlatforms, windowHelp,
-      diagnosis, diagnose, copyDiagnosis, skippedText, pwRows, pwBusy, pwError, pwReady, pwRun, pwMoney, pwCharge, pwDay,
+      diagnosis, diagnose, copyDiagnosis, skippedText,
       addSubcategory, updateSubcategory, deleteSubcategory,
     };
   },
@@ -815,44 +797,6 @@ export default {
             </div>
             <button @click="syncPlatforms" :disabled="platformSyncing" class="px-3 py-1.5 text-xs rounded-md bg-white border border-gray-200 hover:bg-gray-100 disabled:opacity-50">{{ platformSyncing ? 'Syncing... (the first sync can take a few minutes)' : 'Sync now' }}</button>
           </div>
-          <!-- TEMPORARY: one-off, remove with the next PR -->
-          <div class="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-3 text-sm text-indigo-950 mb-6">
-            <p class="font-medium">Add the Airwallex subscriptions to ProfitWell</p>
-            <p class="text-xs mt-1">One-off: Airwallex has no ProfitWell integration. Each subscription is added with the customer's email as its key, the price name as its plan and its first payment as its start date. An email ProfitWell already has gets the subscription added to that customer. Check the preview before sending. Needs the read-write database token.</p>
-            <div class="flex gap-2 mt-2 flex-wrap">
-              <button type="button" @click="pwRun('profitwell_preview')" :disabled="!!pwBusy" class="px-3 py-1.5 text-xs rounded-md bg-white border border-indigo-300 hover:bg-indigo-100 disabled:opacity-50">{{ pwBusy === 'preview' ? 'Reading Airwallex and ProfitWell...' : 'Preview' }}</button>
-              <button v-if="pwRows && pwReady.length" type="button" @click="pwRun('profitwell_add')" :disabled="!!pwBusy" class="px-3 py-1.5 text-xs rounded-md bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50">{{ pwBusy === 'add' ? 'Adding...' : 'Add ' + pwReady.length + ' to ProfitWell' }}</button>
-            </div>
-            <p v-if="pwError" class="text-xs text-red-600 mt-2">{{ pwError }}</p>
-            <div v-if="pwRows" class="mt-3 overflow-x-auto">
-              <table class="w-full text-xs bg-white rounded border border-indigo-100">
-                <thead>
-                  <tr class="text-left text-gray-500 border-b border-gray-100">
-                    <th class="px-2 py-1.5 font-medium">Email</th><th class="px-2 py-1.5 font-medium">Plan (price name)</th><th class="px-2 py-1.5 font-medium">Interval</th>
-                    <th class="px-2 py-1.5 font-medium text-right">Amount</th><th class="px-2 py-1.5 font-medium">Start</th><th class="px-2 py-1.5 font-medium">In ProfitWell</th><th class="px-2 py-1.5 font-medium">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="r in pwRows" :key="r.id" class="border-b border-gray-50 align-top">
-                    <td class="px-2 py-1.5">{{ r.email }}</td>
-                    <td class="px-2 py-1.5">{{ r.plan }}</td>
-                    <td class="px-2 py-1.5">{{ r.interval }}</td>
-                    <td class="px-2 py-1.5 text-right whitespace-nowrap">{{ pwMoney(r) }}<div v-if="pwCharge(r)" class="text-gray-400">{{ pwCharge(r) }}</div></td>
-                    <td class="px-2 py-1.5 whitespace-nowrap">{{ pwDay(r.start) }}</td>
-                    <td class="px-2 py-1.5">{{ r.existing && r.existing.found ? 'Existing customer' : 'New customer' }}
-                      <div v-if="r.existing && r.existing.found" class="text-gray-400 break-all">{{ r.existing.matched }} {{ r.existing.user_id }}<template v-if="r.existing.keys"> · fields: {{ r.existing.keys.join(', ') }}</template></div></td>
-                    <td class="px-2 py-1.5">
-                      <span v-if="r.result === 'added'" class="text-emerald-700">Added</span>
-                      <span v-else-if="r.error" class="text-red-600 break-all">{{ r.error }}<span v-if="r.sent" class="block text-gray-500">Sent: {{ JSON.stringify(r.sent) }}</span></span>
-                      <span v-else-if="r.problems && r.problems.length" class="text-amber-700">Not sent: {{ r.problems.join('; ') }}</span>
-                      <span v-else class="text-gray-500">Ready</span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
           <p v-if="platformHealth && PLATFORMS.some(p => !platformHealth[p])" class="text-xs text-gray-500 mb-6">
             To set up a platform, add its keys to the relay secrets in the Bunny dashboard: <code>PADDLE_API_KEY</code> (Paddle);
             <code>HOTMART_CLIENT_ID</code>, <code>HOTMART_CLIENT_SECRET</code> and <code>HOTMART_BASIC</code> (Hotmart);
