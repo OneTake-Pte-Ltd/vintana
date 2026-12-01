@@ -14,7 +14,7 @@ import {
   getReportingCurrency, addMonths, currentMonth, generateMonthRange, prevMonth, RECURRENCE_MONTHS, formatCents, monthLabelFull, isChargeMonth, ordinalDay,
   weeklyAnchor, weeklyChargeDatesIn, chargeFromMonthly, monthlyShare,
 } from './utils.js';
-import { loadScenarioEmployees, employeeCost, isEmployedIn } from './payroll.js';
+import { loadScenarioEmployees, employeeCost, isPaidIn, workMonthOf } from './payroll.js';
 import { respreadExpense, applyExpensePeriod, uniqueAlias } from './expenses.js';
 import { loadBudgetLines, hasLineSchedules, lineSchedule, lineAmount, formulaContexts, recomputeComputedExpenses } from './budget.js';
 import { loadAccounts, getRate, convert, monthEnd, accountLabel } from './bank.js';
@@ -584,19 +584,20 @@ export async function findDiscrepancies(importId, settings) {
   // 4b. Merged expenses, line by line
   for (const it of lineItems) out.push(...await lineDiscrepancies(it, linesBy[it.id], fullMonths, baseId, { rmoney, longDate }));
 
-  // 5. Salaries: different from Payroll, or not paid
+  // 5. Salaries: different from Payroll, or not paid. People are paid the month after they work (payroll.js)
   const emp = (await loadScenarioEmployees(baseId)).employees.filter(e => e._source !== 'scenario');
   const paid = await query(`SELECT employee_id AS id, month, -SUM(amount_reporting) AS total FROM bank_transactions
     WHERE kind = 'salary' AND employee_id IS NOT NULL GROUP BY employee_id, month`);
   for (const m of fullMonths) {
     for (const e of emp) {
-      if (!isEmployedIn(e, m)) continue;
+      if (!isPaidIn(e, m)) continue;
+      const work = monthLabelFull(workMonthOf(m));
       const p = paid.find(x => x.id === e.id && x.month === m);
       const expected = employeeCost(e);
       if (!p) {
         if (lines.some(l => l.month === m)) {
-          out.push({ type: 'missing', severity: 'info', title: `No salary payment to ${e.name} in ${monthLabelFull(m)}`,
-            detail: `Payroll expects ${rmoney(expected)}. If ${e.name} is paid from another account, import that statement. If ${e.name} has left, set an end date on the Payroll page.` });
+          out.push({ type: 'missing', severity: 'info', title: `No payment to ${e.name} in ${monthLabelFull(m)} for ${work}`,
+            detail: `Payroll expects ${rmoney(expected)} for the work of ${work}, paid in ${monthLabelFull(m)}. If ${e.name} is paid from another account, import that statement. If ${e.name} has left, set an end date on the Payroll page.` });
         }
         continue;
       }
@@ -604,7 +605,7 @@ export async function findDiscrepancies(importId, settings) {
         const fix = (e.tax_pct || 0) === 0
           ? { label: `Set ${e.name}'s monthly salary to ${rmoney(p.total)}`, action: 'update_salary', args: { employeeId: e.id, salary: p.total } }
           : undefined;
-        out.push({ type: 'mismatch', severity: 'info', title: `${e.name} was paid ${rmoney(p.total)} in ${monthLabelFull(m)}`,
+        out.push({ type: 'mismatch', severity: 'info', title: `${e.name} was paid ${rmoney(p.total)} in ${monthLabelFull(m)} for ${work}`,
           detail: `Payroll expects ${rmoney(expected)}. The payment is recorded as the actual for ${monthLabelFull(m)}. If the change is lasting (a raise, a new rate), update the salary${fix ? '' : ' on the Payroll page'}; if it's a one-off (bonus, partial month), nothing to do.`,
           fixes: fix ? [fix] : [] });
       }

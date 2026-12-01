@@ -2,7 +2,7 @@ import { query } from '../db.js';
 import { cashPosition, cashSourceText } from '../bank.js';
 import { loadLiveBalances } from '../liveBalances.js';
 import { loadMrrSeries, mrrChartDatasets, mrrRevenueLine } from '../profitwell.js';
-import { loadScenarioEmployees, employeeCost, isEmployedIn, payrollCategory } from '../payroll.js';
+import { loadScenarioEmployees, employeeCost, isEmployedIn, isPaidIn, payrollCategory } from '../payroll.js';
 import {
   formatCents, formatPct, formatDelta, monthLabel,
   currentMonth, prevMonth, ordinalDay,
@@ -43,7 +43,7 @@ export default {
     const revenueNow = ref(0), revenuePrev = ref(0);
     const cashBalance = ref(null);
     const cashSource = ref(''); // where the cash figure comes from (live balances, statements)
-    const totalExpenses = ref(0), totalPayroll = ref(0);
+    const totalExpenses = ref(0), totalPayroll = ref(0), payrollPaid = ref(0);
     const mrrSeries = ref(null), expensesByCat = ref([]);
     const renewals = ref([]), payrollDue = ref([]), payoutsDue = ref([]);
     const settlementsNow = ref(null); // this month's expected settlements (cents), null when the platforms aren't synced
@@ -92,7 +92,8 @@ export default {
     const arr = computed(() => revenueNow.value * 12);
     const arrDelta = computed(() => ({ abs: mrrDelta.value.abs * 12, pct: mrrDelta.value.pct }));
     // Money in this month: the expected settlements from the subscription platforms once synced, else MRR
-    const burnRate = computed(() => totalExpenses.value + totalPayroll.value - (settlementsNow.value ?? revenueNow.value));
+    // Cash: the payroll paid this month (last month's work)
+    const burnRate = computed(() => totalExpenses.value + payrollPaid.value - (settlementsNow.value ?? revenueNow.value));
     // How long today's cash, plus the expected settlements, covers the upcoming charges (days), else cash / monthly burn
     const runwayInfo = ref({ unit: 'none' });
     const runwayText = computed(() => formatRunway(runwayInfo.value));
@@ -171,6 +172,7 @@ export default {
         setPeople(scenarioEmp);
         const payrollIn = m => people.filter(e => isEmployedIn(e, m)).reduce((s, e) => s + employeeCost(e), 0);
         totalPayroll.value = payrollIn(month);
+        payrollPaid.value = people.filter(e => isPaidIn(e, month)).reduce((s, e) => s + employeeCost(e), 0);
 
         mrrSeries.value = series;
         const expMap = Object.fromEntries(expMonths.map(r => [r.month, r.total]));

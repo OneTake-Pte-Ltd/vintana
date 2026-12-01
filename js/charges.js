@@ -1,7 +1,7 @@
 import { query } from './db.js';
 import { getBaseScenarioId } from './schema.js';
-import { employeeCost, isEmployedIn, payrollCategory, loadScenarioEmployees } from './payroll.js';
-import { chargeFromMonthly, generateMonthRange, isChargeMonth, weeklyAnchor, weeklyChargeDates, thresholdCharges } from './utils.js';
+import { employeeCost, isPaidIn, workMonthOf, payrollCategory, loadScenarioEmployees } from './payroll.js';
+import { chargeFromMonthly, generateMonthRange, isChargeMonth, weeklyAnchor, weeklyChargeDates, thresholdCharges, monthLabelFull } from './utils.js';
 import { loadUpcomingPayouts } from './subscriptions.js';
 import { loadBudgetLines, hasLineSchedules, lineSchedule, lineMonthlyValue, formulaContexts } from './budget.js';
 
@@ -221,7 +221,8 @@ export function undatedReason(item, now = new Date()) {
 }
 
 // Payroll payments between today and today + `days`: one line per employee and month, salary plus employer
-// contributions, paid on `payDay` (null = last day of the month). Uses the scenario's employees.
+// contributions, paid on `payDay` (null = last day of the month) of the month after the work (payroll.js).
+// Uses the scenario's employees.
 export function computePayrollCharges(employees, days, payDay, deptMapping, now = new Date()) {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const until = new Date(today.getTime());
@@ -232,14 +233,14 @@ export function computePayrollCharges(employees, days, payDay, deptMapping, now 
     const date = new Date(y, m - 1, Math.min(payDay || 31, daysIn(y, m)));
     if (date < today || date > until) continue;
     for (const e of employees) {
-      if (!isEmployedIn(e, month)) continue;
+      if (!isPaidIn(e, month)) continue; // paid the month after the work
       out.push({
         kind: 'payroll',
         key: `p:${e._source === 'scenario' ? 's' + e._scenarioEmployeeId : e.id}:${month}`,
         employee: e,
         name: e.name,
         company: e.department || null,
-        charge_label: e.role || null,
+        charge_label: `${monthLabelFull(workMonthOf(month))} work${e.role ? ' · ' + e.role : ''}`,
         category_name: payrollCategory(e.department, deptMapping),
         recurrence: 'payroll',
         date, month, amount: employeeCost(e),

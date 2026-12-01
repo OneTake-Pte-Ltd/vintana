@@ -1,7 +1,7 @@
 import { query } from './db.js';
 import { getBaseScenarioId } from './schema.js';
 import { currentMonth } from './utils.js';
-import { loadScenarioEmployees, employeeCost, isEmployedIn } from './payroll.js';
+import { loadScenarioEmployees, employeeCost, isPaidIn } from './payroll.js';
 import { cashPosition } from './bank.js';
 import { loadMrrTotals } from './profitwell.js';
 
@@ -27,7 +27,8 @@ export async function loadHeadlineMetrics(scenarioId) {
 
   const revenue = mrr[month] || 0;
   const expenses = overlaySum(expRows, 'expense_item_id');
-  const payroll = employees.filter(e => isEmployedIn(e, month)).reduce((s, e) => s + employeeCost(e), 0);
+  // Paid this month (last month's work): burn is cash
+  const payroll = employees.filter(e => isPaidIn(e, month)).reduce((s, e) => s + employeeCost(e), 0);
 
   return {
     month,
