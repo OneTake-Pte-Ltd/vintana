@@ -1060,6 +1060,9 @@ async function pwCustomerByEmail(email: string) {
   return c ? { found: true, user_id: String(c.user_id || c.id || c.customer_id) } : { found: false };
 }
 
+// Customers whose Airwallex subscription was already entered by hand in ProfitWell: never sent again
+const PROFITWELL_SKIP = ['caldero', 'ledojo', 'fillo', 'mulle'];
+
 async function profitwellRow(id: string) {
   const headers = await airwallexHeaders();
   const sub = await getJson(`${AIRWALLEX_URL}/api/v1/billing/subscriptions/${encodeURIComponent(id)}`, headers, AIRWALLEX_CALLS.subscriptions);
@@ -1092,6 +1095,7 @@ async function profitwellRow(id: string) {
   const email = String(customer?.email || '').trim().toLowerCase();
   const problems = [];
   if (sub.status !== 'ACTIVE') problems.push(`status ${sub.status}`);
+  if (email && PROFITWELL_SKIP.some(part => email.includes(part))) problems.push('already entered by hand in ProfitWell');
   if (!email) problems.push('no customer email' + (customer?.error ? ` (${customer.error})` : !billingCustomerId && newer?.error ? ` (${newer.error})` : ''));
   if (!name) problems.push('price name not found (' + tried.join('; ') + ')');
   if (!interval || !(perInterval > 0)) problems.push(`billing cycle ${period} ${unit} can't be converted`);
