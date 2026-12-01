@@ -839,10 +839,11 @@ export default {
                     <td class="px-2 py-1.5">{{ r.interval }}</td>
                     <td class="px-2 py-1.5 text-right whitespace-nowrap">{{ pwMoney(r) }}<div v-if="pwCharge(r)" class="text-gray-400">{{ pwCharge(r) }}</div></td>
                     <td class="px-2 py-1.5 whitespace-nowrap">{{ pwDay(r.start) }}</td>
-                    <td class="px-2 py-1.5">{{ r.existing && r.existing.found ? 'Existing customer' : 'New customer' }}</td>
+                    <td class="px-2 py-1.5">{{ r.existing && r.existing.found ? 'Existing customer' : 'New customer' }}
+                      <div v-if="r.existing && r.existing.found" class="text-gray-400 break-all">{{ r.existing.matched }} {{ r.existing.user_id }}<template v-if="r.existing.keys"> · fields: {{ r.existing.keys.join(', ') }}</template></div></td>
                     <td class="px-2 py-1.5">
                       <span v-if="r.result === 'added'" class="text-emerald-700">Added</span>
-                      <span v-else-if="r.error" class="text-red-600">{{ r.error }}</span>
+                      <span v-else-if="r.error" class="text-red-600 break-all">{{ r.error }}<span v-if="r.sent" class="block text-gray-500">Sent: {{ JSON.stringify(r.sent) }}</span></span>
                       <span v-else-if="r.problems && r.problems.length" class="text-amber-700">Not sent: {{ r.problems.join('; ') }}</span>
                       <span v-else class="text-gray-500">Ready</span>
                     </td>
