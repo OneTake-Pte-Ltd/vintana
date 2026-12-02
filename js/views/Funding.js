@@ -2,6 +2,7 @@
 // these events in the cash balance and the runway; this page is where they are listed and edited.
 // A scenario sees its own events plus received funding (recorded once, in the base scenario, for every scenario).
 import { query, execute } from '../db.js';
+import { useSort } from '../sort.js';
 import { formatCents, monthLabel, generateMonthRange, currentMonth, getReportingCurrency } from '../utils.js';
 
 export default {
@@ -11,6 +12,7 @@ export default {
     const scenarioId = inject('scenarioId');
     const dateRange = inject('dateRange');
     const toast = inject('toast');
+    const confirm = inject('confirm');
 
     const loading = ref(true);
     const events = ref([]);
@@ -18,6 +20,8 @@ export default {
     const editingId = ref(null);
     const form = reactive({ name: '', month: '', amount: '', notes: '' });
     const chartRef = ref(null);
+    const search = ref('');
+    const sort = useSort('funding.events', { col: 'month', asc: true });
     let chart = null;
 
     let loadSeq = 0;
@@ -47,6 +51,18 @@ export default {
     const totalReceived = computed(() => events.value.filter(e => e.is_actual).reduce((s, e) => s + e.amount, 0));
     const totalPlanned = computed(() => events.value.filter(e => !e.is_actual && e.month >= currentMonth()).reduce((s, e) => s + e.amount, 0));
     const inRange = computed(() => months.value.reduce((s, m) => s + (byMonth.value[m]?.received || 0) + (byMonth.value[m]?.planned || 0), 0));
+
+    const shownEvents = computed(() => {
+      const q = search.value.trim().toLowerCase();
+      const list = q ? events.value.filter(e => (e.name || '').toLowerCase().includes(q) || (e.notes || '').toLowerCase().includes(q)) : events.value;
+      return sort.apply(list, {
+        name: e => (e.name || '').toLowerCase(),
+        month: e => e.month,
+        amount: e => e.amount,
+        notes: e => (e.notes || '').toLowerCase(),
+      });
+    });
+    const shownTotal = computed(() => shownEvents.value.reduce((s, e) => s + e.amount, 0));
 
     function destroyChart() { if (chart) { chart.destroy(); chart = null; } }
     function renderChart() {
@@ -101,10 +117,11 @@ export default {
         await load();
       } catch (e) { toast('Save failed: ' + e.message, 'error'); }
     }
-    async function remove(id) {
-      if (!confirm('Delete this funding event?')) return;
+    async function remove(ev) {
+      const what = ev.is_actual ? 'It is received funding, so it disappears from every scenario\'s cash balance and runway.' : 'It no longer counts in this scenario\'s cash balance and runway.';
+      if (!await confirm({ title: 'Delete funding event?', message: `"${ev.name}" (${formatCents(ev.amount)}, ${monthLabel(ev.month)}) will be deleted. ${what}`, confirmLabel: 'Delete' })) return;
       try {
-        await execute('DELETE FROM funding_events WHERE id = ?', [id]);
+        await execute('DELETE FROM funding_events WHERE id = ?', [ev.id]);
         toast('Deleted', 'success');
         await load();
       } catch (e) { toast('Delete failed: ' + e.message, 'error'); }
@@ -116,7 +133,7 @@ export default {
     watch(dateRange, async () => { await nextTick(); renderChart(); }, { deep: true });
 
     return {
-      loading, events, months, totalReceived, totalPlanned, inRange, chartRef, showModal, editingId, form,
+      loading, events, shownEvents, shownTotal, search, sort, months, totalReceived, totalPlanned, inRange, chartRef, showModal, editingId, form,
       openAdd, openEdit, save, remove, formatCents, monthLabel, currency: computed(() => getReportingCurrency()),
     };
   },
@@ -152,38 +169,46 @@ export default {
     <div class="bg-white rounded-xl border border-gray-200 p-5">
       <h2 class="text-sm font-semibold text-gray-700 mb-1">Funding events</h2>
       <p class="text-xs text-gray-400 mb-4">Cashflow counts them in the cash balance and the runway. Received funding is marked from the bank statements and applies to every scenario.</p>
-      <div v-if="events.length" class="overflow-x-auto">
+      <search-input v-if="events.length" v-model="search" placeholder="Search funding events..." class="mb-3 max-w-sm"/>
+      <div v-if="events.length && !shownEvents.length" class="text-sm text-gray-400 text-center py-4">No funding events match your search</div>
+      <div v-else-if="events.length" class="overflow-x-auto">
         <table class="w-full text-sm whitespace-nowrap">
           <thead>
             <tr class="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
-              <th class="sticky-col pb-2 pr-3 font-medium">Name</th>
-              <th class="pb-2 pr-3 font-medium">Month</th>
-              <th class="pb-2 font-medium text-right">Amount</th>
-              <th class="pb-2 pl-3 font-medium">Notes</th>
+              <sort-th :sort="sort" col="name" class="sticky-col pb-2 pr-3 font-medium">Name</sort-th>
+              <sort-th :sort="sort" col="month" class="pb-2 pr-3 font-medium">Month</sort-th>
+              <sort-th :sort="sort" col="amount" align="right" class="pb-2 font-medium">Amount</sort-th>
+              <sort-th :sort="sort" col="notes" class="pb-2 pl-3 font-medium">Notes</sort-th>
               <th class="pb-2 font-medium text-right">Actions</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="ev in events" :key="ev.id" class="border-b border-gray-50">
-              <td class="sticky-col py-2.5 pr-3 text-gray-900">{{ ev.name }} <span v-if="ev.is_actual" class="ml-1 inline-flex px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs">Received</span></td>
+            <tr v-for="ev in shownEvents" :key="ev.id" class="border-b border-gray-50">
+              <td class="sticky-col py-2.5 pr-3 text-gray-900"><button type="button" @click="openEdit(ev)" :aria-label="'Edit ' + ev.name" class="text-left hover:text-indigo-600 hover:underline">{{ ev.name }}</button> <span v-if="ev.is_actual" class="ml-1 inline-flex px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs">Received</span></td>
               <td class="py-2.5 text-gray-500">{{ monthLabel(ev.month) }}</td>
               <td class="py-2.5 text-right text-gray-900 tabular-nums">{{ formatCents(ev.amount) }}</td>
               <td class="py-2.5 pl-3 text-gray-500 max-w-[200px] truncate">{{ ev.notes || '' }}</td>
               <td class="py-2.5 text-right space-x-2">
                 <button @click="openEdit(ev)" class="text-indigo-600 hover:text-indigo-700 text-xs">Edit</button>
-                <button @click="remove(ev.id)" class="text-red-500 hover:text-red-600 text-xs">Delete</button>
+                <button @click="remove(ev)" class="text-red-500 hover:text-red-600 text-xs">Delete</button>
               </td>
             </tr>
           </tbody>
+          <tfoot>
+            <tr class="border-t border-gray-200 font-semibold">
+              <td class="sticky-col py-2.5 pr-3 text-gray-900">Total</td>
+              <td class="py-2.5"></td>
+              <td class="py-2.5 text-right text-gray-900 tabular-nums">{{ formatCents(shownTotal) }}</td>
+              <td colspan="2"></td>
+            </tr>
+          </tfoot>
         </table>
       </div>
       <p v-else class="text-sm text-gray-400 text-center py-4">No funding events for this scenario</p>
     </div>
   </div>
 
-  <div v-if="showModal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-    <div class="bg-white rounded-xl p-6 w-full max-w-md mx-4" role="dialog" aria-modal="true" aria-labelledby="funding-title">
-      <h3 id="funding-title" class="text-lg font-semibold text-gray-900 mb-4">{{ editingId ? 'Edit' : 'Add' }} funding event</h3>
+  <app-modal v-if="showModal" :title="editingId ? 'Edit funding event' : 'Add funding event'" size="md" @close="showModal = false">
       <div class="space-y-3">
         <div>
           <label for="funding-name" class="block text-sm font-medium text-gray-700 mb-1">Name</label>
@@ -202,12 +227,11 @@ export default {
           <textarea id="funding-notes" v-model="form.notes" rows="2" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="Optional"></textarea>
         </div>
       </div>
-      <div class="flex justify-end gap-3 mt-5">
+      <template #footer>
         <button @click="showModal = false" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
         <button @click="save" class="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">Save</button>
-      </div>
-    </div>
-  </div>
+      </template>
+  </app-modal>
 </div>
   `,
 };

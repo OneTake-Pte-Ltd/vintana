@@ -176,10 +176,10 @@ export default {
           for (const m of ml) { v[m] = l.values[m]?.mrr || 0; totalRev[m] += v[m]; }
           if (ml.some(m => v[m])) R.push({ label: l.line.name, type: 'item', values: v, indent: true });
         }
-        R.push({ label: 'Total Revenue', type: 'subtotal', values: totalRev });
+        R.push({ label: 'Total revenue', type: 'subtotal', values: totalRev });
 
         // COGS
-        R.push({ label: 'Cost of Goods Sold (COGS)', type: 'header' });
+        R.push({ label: 'Cost of goods sold (COGS)', type: 'header' });
         const totalCOGS = emptyMonths();
         pushCategoryExpenses('Cost of Goods Sold (COGS)', totalCOGS);
         R.push({ label: 'Total COGS', type: 'subtotal', values: totalCOGS });
@@ -187,7 +187,7 @@ export default {
         // Gross Profit
         const gp = emptyMonths();
         for (const m of ml) gp[m] = totalRev[m] - totalCOGS[m];
-        R.push({ label: 'Gross Profit', type: 'total', values: gp });
+        R.push({ label: 'Gross profit', type: 'total', values: gp });
 
         // OpEx categories
         const opexCats = [
@@ -206,7 +206,7 @@ export default {
           if (payrollByCat[cat.name]) {
             const pv = emptyMonths();
             for (const m of ml) { pv[m] = (payrollByCat[cat.name] || {})[m] || 0; catTot[m] += pv[m]; }
-            R.push({ label: `${cat.short} Payroll (auto)`, type: 'item', values: pv, indent: true, payroll: true });
+            R.push({ label: `${cat.short} payroll (auto)`, type: 'item', values: pv, indent: true, payroll: true });
           }
 
           // Expense items in this category
@@ -217,12 +217,12 @@ export default {
         }
 
         // Total Operating Expenses
-        R.push({ label: 'Total Operating Expenses', type: 'total', values: totalOpEx });
+        R.push({ label: 'Total operating expenses', type: 'total', values: totalOpEx });
 
         // Net Income
         const ni = emptyMonths();
         for (const m of ml) ni[m] = gp[m] - totalOpEx[m];
-        R.push({ label: 'Net Income (EBITDA)', type: 'total', values: ni });
+        R.push({ label: 'Net income (EBITDA)', type: 'total', values: ni });
 
         rows.value = R;
       } catch (e) {
