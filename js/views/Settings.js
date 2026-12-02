@@ -964,8 +964,7 @@ export default {
               <p v-if="modelMissing" class="text-xs text-amber-700 mt-1">No longer offered by the provider. Pick another model.</p>
               <div v-if="picker.open" class="mt-3 border border-gray-200 rounded-lg">
                 <div class="flex items-center gap-2 p-2 border-b border-gray-100">
-                  <input v-model="picker.filter" type="search" placeholder="Filter models" aria-label="Filter models" :disabled="picker.loading || !!picker.error"
-                    class="flex-1 px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
+                  <search-input v-model="picker.filter" placeholder="Filter models" :disabled="picker.loading || !!picker.error" input-class="py-1.5" class="flex-1"/>
                   <button type="button" @click="closePicker" class="px-3 py-1.5 text-sm text-gray-500 hover:text-gray-900">Cancel</button>
                 </div>
                 <div v-if="picker.loading" class="flex items-center gap-2 px-3 py-4 text-sm text-gray-500">

@@ -7,7 +7,7 @@ import {
 } from '../expenses.js';
 import ExpenseModal from '../../components/ExpenseModal.js';
 import { loadScenarioEmployees, employeeCost, isEmployedIn, payrollCategory } from '../payroll.js';
-import { donutConfig, trendConfig } from '../miniCharts.js';
+import { donutConfig, trendConfig, stackedConfig, persistentRef, EXPANDED_LEGEND } from '../miniCharts.js';
 
 export default {
   name: 'ExpensesView',
@@ -32,6 +32,8 @@ export default {
     const includePayroll = ref(true);
     const employees = ref([]);
     const monthlyExpenses = ref({});
+    const monthlyByCategory = ref({}); // { category name: { month: cents } }
+    const trendMode = persistentRef('vintana.chart.expensesTrend', 'total');
     const spentInRange = ref(new Set());
     const showAll = ref(false);
     const sortCol = ref(null);
@@ -100,9 +102,10 @@ export default {
       const sid = scenarioId.value;
       const baseId = await getBaseScenarioId();
       const rows = await query(`
-        SELECT ev.expense_item_id, ev.month, ev.amount, ev.scenario_id
+        SELECT ev.expense_item_id, ev.month, ev.amount, ev.scenario_id, ec.name AS category_name
         FROM expense_values ev
         JOIN expense_items ei ON ei.id = ev.expense_item_id AND ei.visible = 1
+        JOIN expense_categories ec ON ec.id = ei.category_id
         WHERE ev.scenario_id IN (?, ?) AND ev.month >= ? AND ev.month <= ?
       `, [sid, baseId, dateRange.value.start, dateRange.value.end]);
       const byKey = {};
@@ -111,12 +114,16 @@ export default {
         if (!byKey[k] || r.scenario_id === sid) byKey[k] = r;
       });
       const totals = {};
+      const byCat = {};
       const spent = new Set();
       Object.values(byKey).forEach(r => {
         totals[r.month] = (totals[r.month] || 0) + r.amount;
+        const c = (byCat[r.category_name] ||= {});
+        c[r.month] = (c[r.month] || 0) + r.amount;
         if (r.amount) spent.add(r.expense_item_id);
       });
       monthlyExpenses.value = totals;
+      monthlyByCategory.value = byCat;
       spentInRange.value = spent;
     };
 
@@ -237,11 +244,26 @@ export default {
     // Total of the rows shown (search, category filter and "not current" choice applied)
     const filteredTotal = computed(() => filtered.value.reduce((s, r) => s + (r.cur_amount || 0), 0));
 
-    const expensesTrend = computed(() => trendConfig(
-      months.value.map(monthLabel),
-      months.value.map(m => (monthlyExpenses.value[m] || 0) + (includePayroll.value ? payrollIn(m) : 0)),
-      'Total Expenses',
-    ));
+    // Over time: one total line, or stacked by category (in the categories' order) with payroll as its own layer
+    const expensesTrend = computed(() => {
+      const labels = months.value.map(monthLabel);
+      if (trendMode.value !== 'stacked') {
+        return trendConfig(labels,
+          months.value.map(m => (monthlyExpenses.value[m] || 0) + (includePayroll.value ? payrollIn(m) : 0)),
+          'Total Expenses');
+      }
+      const byCat = monthlyByCategory.value;
+      const order = categories.value.map(c => c.name);
+      const layers = Object.keys(byCat)
+        .filter(name => months.value.some(m => byCat[name][m]))
+        .sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99))
+        .map(name => ({ label: catShort[name] || name, color: catColors[name] || '#94a3b8', values: months.value.map(m => byCat[name][m] || 0) }));
+      if (includePayroll.value) {
+        const values = months.value.map(payrollIn);
+        if (values.some(Boolean)) layers.push({ label: 'Payroll', color: '#10b981', values });
+      }
+      return stackedConfig(labels, layers);
+    });
 
     // A weekly expense is charged on the weekday of its first charge
     const weeklyDay = row => {
@@ -341,7 +363,7 @@ export default {
       mixedCategories, confirmMerge, ownSchedules, hasOwnSchedule, lineSchedule,
       items, categories, subcategories, loading, search, categoryFilter, filtered, budgetLines, expanded, toggleLines, lineMonthly,
       modalOpen, modalItemId, months, deleteTarget, load,
-      includePayroll, currentPayroll, monthlyTotal, categoryDonut, categoryBreakdown, filteredTotal, expensesTrend,
+      includePayroll, currentPayroll, monthlyTotal, categoryDonut, categoryBreakdown, filteredTotal, expensesTrend, trendMode, EXPANDED_LEGEND,
       showAll, hiddenCount, columns, sortCol, sortAsc, toggleSort,
       openAdd, openEdit, confirmDelete, saveField, catOptions, subOptionsFor, subName, hasSubcategories,
       RECURRENCE_OPTIONS, recurrenceLabel, formatCents, monthLabel, ordinalDay, weeklyDay,
@@ -377,7 +399,8 @@ export default {
           <div class="bg-white rounded-xl border border-gray-200 p-5">
             <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Cost by Category</span>
             <div v-if="categoryBreakdown.length" class="mt-2 flex items-center gap-3">
-              <chart-wrapper type="doughnut" :data="categoryDonut.data" :options="categoryDonut.options" height="140px" class="w-28 shrink-0"/>
+              <chart-wrapper type="doughnut" :data="categoryDonut.data" :options="categoryDonut.options" height="140px" class="w-28 shrink-0"
+                title="Cost by category, this month" :expanded-options="{ plugins: { legend: { display: true, position: 'right', labels: { boxWidth: 14, padding: 12, font: { size: 13 } } } } }"/>
               <ul class="flex-1 min-w-0 space-y-1 text-xs">
                 <li v-for="c in categoryBreakdown" :key="c.name" class="flex items-center gap-2" :title="c.name">
                   <span class="w-2.5 h-2.5 rounded-sm shrink-0" :style="{ backgroundColor: c.color }"></span>
@@ -390,18 +413,21 @@ export default {
             <p v-else class="text-gray-400 text-sm text-center py-8">No expense data</p>
           </div>
           <div class="bg-white rounded-xl border border-gray-200 p-5">
-            <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Expenses Over Time</span>
-            <chart-wrapper v-if="expensesTrend.data.labels.length" type="line" :data="expensesTrend.data" :options="expensesTrend.options" height="160px" class="mt-2"/>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Expenses Over Time</span>
+              <chart-mode-toggle v-model="trendMode"/>
+            </div>
+            <chart-wrapper v-if="expensesTrend.data.labels.length" type="line" :data="expensesTrend.data" :options="expensesTrend.options" height="160px" class="mt-2"
+              title="Expenses over time" :expanded-options="trendMode === 'stacked' ? EXPANDED_LEGEND : {}">
+              <template #controls><chart-mode-toggle v-model="trendMode"/></template>
+            </chart-wrapper>
             <p v-else class="text-gray-400 text-sm text-center py-8">No trend data</p>
           </div>
         </div>
 
         <!-- Search -->
         <div class="flex flex-wrap items-center gap-3 md:gap-4">
-          <div class="relative flex-1 min-w-[12rem]">
-            <i data-lucide="search" class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400"></i>
-            <input v-model="search" type="text" placeholder="Search expenses..." class="w-full pl-10 pr-4 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
-          </div>
+          <search-input v-model="search" placeholder="Search expenses..." class="flex-1 min-w-[12rem]"/>
           <select v-model="categoryFilter" aria-label="Filter by category" class="text-sm border border-gray-200 rounded-lg px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-[16rem]">
             <option value="">All categories</option>
             <template v-for="c in categories" :key="c.id">

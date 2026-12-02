@@ -1,7 +1,7 @@
 // Revenue: MRR per product line from ProfitWell, grouped by family, and the planned growth that projects it forward.
 // Past months are read-only (ProfitWell is the source of truth); each line's growth rate is set per scenario.
 import { formatCents, monthLabel, nextMonth } from '../utils.js';
-import { donutConfig } from '../miniCharts.js';
+import { donutConfig, persistentRef } from '../miniCharts.js';
 import { loadMrrSeries, saveGrowthRates, mrrChartDatasets } from '../profitwell.js';
 import { recomputeComputedExpenses } from '../budget.js';
 import { revenueReceived, monthEnd } from '../bank.js';
@@ -24,6 +24,7 @@ export default {
     const settlements = ref(null); // expected settlements after the last closed month: { firstMonth, byMonth }
     const loading = ref(true);
     const bulkRate = ref('');
+    const chartMode = persistentRef('vintana.chart.revenueMrr', 'total');
 
     let loadSeq = 0;
     async function load() {
@@ -96,25 +97,34 @@ export default {
       const receivedData = s.months.map(m => (m in rec ? rec[m] / 100 : null));
       const settledData = s.months.map(m => (set && m >= set.firstMonth && !(m in rec) ? (set.byMonth[m]?.total || 0) / 100 : null));
       if (!visibleLines.value.length && !receivedData.some(v => v !== null) && !settledData.some(v => v !== null)) return null;
-      const datasets = visibleLines.value.length ? mrrChartDatasets(s) : [];
+      const stacked = chartMode.value === 'stacked';
+      // Stacked: one filled layer of MRR per product family (actual, then planned months), piled up to the total
+      const datasets = !visibleLines.value.length ? [] : !stacked ? mrrChartDatasets(s) : groups.value.map((g, i) => {
+        const color = COLORS[i % COLORS.length];
+        return { label: g.family ? g.family.name : 'Other products', data: s.months.map(m => subtotal(g, m) / 100), stack: 'mrr',
+          borderColor: color, backgroundColor: color + '99', fill: i === 0 ? 'origin' : '-1', tension: 0.3, pointRadius: 0, pointHoverRadius: 3, borderWidth: 1.5 };
+      });
       if (receivedData.some(v => v !== null)) {
-        datasets.push({ label: 'Revenue received', data: receivedData, borderColor: '#10b981', backgroundColor: '#10b981',
+        datasets.push({ label: 'Revenue received', data: receivedData, stack: 'received', borderColor: '#10b981', backgroundColor: '#10b981',
           fill: false, tension: 0.3, cubicInterpolationMode: 'monotone', pointRadius: 2, borderWidth: 2, spanGaps: false });
       }
       if (settledData.some(v => v !== null)) {
-        datasets.push({ label: 'Expected settlements', data: settledData, borderColor: '#10b981', backgroundColor: '#10b981',
+        datasets.push({ label: 'Expected settlements', data: settledData, stack: 'settled', borderColor: '#10b981', backgroundColor: '#10b981',
           borderDash: [6, 4], fill: false, tension: 0.3, cubicInterpolationMode: 'monotone', pointRadius: 2, borderWidth: 2, spanGaps: false });
       }
       return { labels: s.months.map(monthLabel), datasets };
     });
-    const chartOptions = {
+    const chartOptions = computed(() => ({
       plugins: {
         legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8, padding: 16 } },
-        tooltip: { filter: i => i.raw !== null, callbacks: { label: c => `${c.dataset.label}: ${formatCents(Math.round(c.parsed.y * 100))}` } },
+        tooltip: { filter: i => i.raw !== null, callbacks: {
+          label: c => `${c.dataset.label}: ${formatCents(Math.round(c.parsed.y * 100))}`,
+          footer: items => chartMode.value !== 'stacked' ? '' : 'Total MRR: ' + formatCents(Math.round(items.filter(i => i.dataset.stack === 'mrr').reduce((s, i) => s + i.parsed.y, 0) * 100)),
+        } },
       },
       interaction: { mode: 'index', intersect: false },
-      scales: { y: { beginAtZero: true, ticks: { callback: v => formatCents(v * 100) }, grid: { color: '#f1f5f9' } }, x: { grid: { display: false } } },
-    };
+      scales: { y: { stacked: chartMode.value === 'stacked', beginAtZero: true, ticks: { callback: v => formatCents(v * 100) }, grid: { color: '#f1f5f9' } }, x: { grid: { display: false } } },
+    }));
 
     // --- Growth rates ---
     const parseRate = raw => {
@@ -146,7 +156,7 @@ export default {
 
     return {
       series, loading, months, isActual, groups, visibleLines, subtotal, trendSubtotal, lastActual,
-      headlineMrr, headlineCustomers, donut, chartData, chartOptions, bulkRate, saveRate, applyAll,
+      headlineMrr, headlineCustomers, donut, chartData, chartOptions, chartMode, bulkRate, saveRate, applyAll,
       formatCents, monthLabel, fmtRate, short,
     };
   },
@@ -161,14 +171,21 @@ export default {
           <kpi-card title="Paying customers" :value="headlineCustomers" format="number" />
           <div class="bg-white rounded-xl border border-gray-200 p-5 lg:col-span-2">
             <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">MRR by product line</span>
-            <chart-wrapper v-if="donut.data.labels.length" type="doughnut" :data="donut.data" :options="donut.options" height="160px" class="mt-2" />
+            <chart-wrapper v-if="donut.data.labels.length" type="doughnut" :data="donut.data" :options="donut.options" height="160px" class="mt-2"
+              :title="'MRR by product line, ' + monthLabel(lastActual || '2000-01')" />
             <p v-else class="text-gray-400 text-sm text-center py-8">No MRR last month</p>
           </div>
         </div>
 
         <div v-if="chartData" class="bg-white rounded-xl border border-gray-200 p-5">
+          <div class="flex items-center justify-between gap-3 mb-2">
+            <h2 class="text-sm font-semibold text-gray-700">MRR over time <span v-if="chartMode === 'stacked'" class="font-normal text-gray-400">stacked by product family</span></h2>
+            <chart-mode-toggle v-if="visibleLines.length" v-model="chartMode"/>
+          </div>
           <p class="text-xs text-gray-400 mb-3">Revenue received: money from customers in the bank statements of each closed month. Expected settlements: what Paddle, Hotmart and Airwallex should pay in each later month. Both are after platform fees, unlike MRR.</p>
-          <chart-wrapper type="line" :data="chartData" :options="chartOptions" height="300px" />
+          <chart-wrapper type="line" :data="chartData" :options="chartOptions" height="300px" title="MRR and revenue received over time">
+            <template #controls><chart-mode-toggle v-if="visibleLines.length" v-model="chartMode"/></template>
+          </chart-wrapper>
         </div>
 
         <div v-if="!visibleLines.length" class="bg-white rounded-xl border border-gray-200 p-8 text-center text-gray-500 text-sm">

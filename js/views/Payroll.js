@@ -4,6 +4,7 @@ const money = v => formatCents(Math.round(v * 100));
 import { loadScenarioEmployees, employeeCost, isEmployedIn, DEFAULT_DEPT_MAPPING } from '../payroll.js';
 import { recomputeComputedExpenses } from '../budget.js';
 import EmployeeModal from '../../components/EmployeeModal.js';
+import { trendConfig, stackedConfig, persistentRef, EXPANDED_LEGEND } from '../miniCharts.js';
 
 const COLORS = ['#6366f1','#10b981','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#ec4899','#84cc16','#f97316','#14b8a6'];
 
@@ -29,8 +30,8 @@ export default {
     const router = VueRouter.useRouter();
     const scenarioIsBase = ref(true);
     const donutCanvas = ref(null);
-    const lineCanvas = ref(null);
-    let donutChart = null, lineChart = null;
+    let donutChart = null;
+    const trendMode = persistentRef('vintana.chart.payrollTrend', 'total');
 
 
     // Salaries actually paid, from bank statements: the latest month for each employee
@@ -68,6 +69,22 @@ export default {
       const m = {};
       activeEmployees.value.forEach(e => { const d = e.department || 'Unassigned'; m[d] = (m[d] || 0) + empCost(e); });
       return m;
+    });
+    // Payroll over time: one total line, or stacked by department (colors as in the donut where possible)
+    const payrollTrend = computed(() => {
+      if (!dateRange.value) return null;
+      const months = generateMonthRange(dateRange.value.start, dateRange.value.end);
+      const labels = months.map(monthLabel);
+      const costIn = (m, list) => list.filter(e => isEmployedIn(e, m)).reduce((s, e) => s + empCost(e), 0);
+      if (trendMode.value !== 'stacked') return trendConfig(labels, months.map(m => costIn(m, employees.value)), 'Total Payroll');
+      const donutOrder = Object.keys(costByDept.value);
+      const depts = [...new Set(employees.value.map(e => e.department || 'Unassigned'))]
+        .sort((a, b) => (donutOrder.indexOf(a) + 1 || 99) - (donutOrder.indexOf(b) + 1 || 99) || a.localeCompare(b));
+      const layers = depts.map((d, i) => ({
+        label: d, color: COLORS[i % COLORS.length],
+        values: months.map(m => costIn(m, employees.value.filter(e => (e.department || 'Unassigned') === d))),
+      })).filter(l => l.values.some(Boolean));
+      return stackedConfig(labels, layers);
     });
     // Hidden by default: employment dates that don't overlap the viewed period
     const showAll = ref(false);
@@ -133,7 +150,7 @@ export default {
       } catch (e) { toast('Delete failed: ' + e.message, 'error'); }
     }
     function renderCharts() {
-      if (donutChart) donutChart.destroy(); if (lineChart) lineChart.destroy();
+      if (donutChart) donutChart.destroy();
       const depts = costByDept.value, labels = Object.keys(depts);
       if (donutCanvas.value && labels.length) {
         donutChart = new Chart(donutCanvas.value.getContext('2d'), { type:'doughnut',
@@ -142,27 +159,14 @@ export default {
             plugins:{ legend:{ position:'bottom', labels:{ boxWidth:12, padding:8, font:{size:11} } },
               tooltip:{ callbacks:{ label:c=>`${c.label}: ${money(c.parsed)}` } } } } });
       }
-      if (lineCanvas.value && dateRange.value) {
-        const months = generateMonthRange(dateRange.value.start, dateRange.value.end);
-        const data = months.map(m => {
-          const act = employees.value.filter(e => isEmployedIn(e, m));
-          return act.reduce((s,e) => s + empCost(e), 0) / 100;
-        });
-        lineChart = new Chart(lineCanvas.value.getContext('2d'), { type:'line',
-          data:{ labels:months.map(monthLabel), datasets:[{ label:'Total Payroll', data, borderColor:'#6366f1',
-            backgroundColor:'rgba(99,102,241,0.08)', fill:true, tension:0.3, pointRadius:2, borderWidth:2 }] },
-          options:{ responsive:true, maintainAspectRatio:false,
-            scales:{ y:{ beginAtZero:true, ticks:{ callback:v=>money(v).replace(/\.00$/,'') }, grid:{color:'#f3f4f6'} }, x:{ grid:{display:false} } },
-            plugins:{ legend:{display:false}, tooltip:{ callbacks:{ label:c=>money(c.parsed.y) } } } } });
-      }
     }
     onMounted(async () => { await loadEmployees(); await nextTick(); renderCharts(); openFromQuery(); });
-    onBeforeUnmount(() => { if (donutChart) donutChart.destroy(); if (lineChart) lineChart.destroy(); });
+    onBeforeUnmount(() => { if (donutChart) donutChart.destroy(); });
     watch([scenarioId, dateRange], async () => { await loadEmployees(); await nextTick(); renderCharts(); }, { deep:true });
 
     return { loading, filteredEmployees, paidFor, paidDiffers, monthLabel, showAll, hiddenCount, departments, deptOptions, saveField, deptFilter, sortCol, sortAsc, toggleSort,
       totalCost, headcount, showModal, editingEmployee, openAdd, openEdit, onEmployeeSaved, scenarioId,
-      confirmDelete, deleteEmployee, empCost, donutCanvas, lineCanvas, formatCents, scenarioIsBase };
+      confirmDelete, deleteEmployee, empCost, donutCanvas, payrollTrend, trendMode, EXPANDED_LEGEND, formatCents, scenarioIsBase };
   },
   template: `
 <div class="space-y-6">
@@ -183,11 +187,17 @@ export default {
       </div>
       <div class="bg-white rounded-xl border border-gray-200 p-5">
         <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Cost by Department</span>
-        <div style="height:160px" class="mt-2"><canvas ref="donutCanvas"></canvas></div>
+        <chart-frame height="160px" title="Payroll cost by department" class="mt-2"><canvas ref="donutCanvas"></canvas></chart-frame>
       </div>
       <div class="bg-white rounded-xl border border-gray-200 p-5">
-        <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Payroll Over Time</span>
-        <div style="height:160px" class="mt-2"><canvas ref="lineCanvas"></canvas></div>
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Payroll Over Time</span>
+          <chart-mode-toggle v-model="trendMode"/>
+        </div>
+        <chart-wrapper v-if="payrollTrend" type="line" :data="payrollTrend.data" :options="payrollTrend.options" height="160px" class="mt-2"
+          title="Payroll cost over time" :expanded-options="trendMode === 'stacked' ? EXPANDED_LEGEND : {}">
+          <template #controls><chart-mode-toggle v-model="trendMode"/></template>
+        </chart-wrapper>
       </div>
     </div>
     <div class="bg-white rounded-xl border border-gray-200">

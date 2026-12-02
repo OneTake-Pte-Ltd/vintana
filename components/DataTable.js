@@ -31,15 +31,7 @@ export default {
   template: `
     <div>
       <div v-if="searchable" class="mb-4">
-        <div class="relative">
-          <i data-lucide="search" class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400"></i>
-          <input
-            v-model="searchQuery"
-            type="text"
-            placeholder="Search..."
-            class="w-full pl-10 pr-4 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
-          />
-        </div>
+        <search-input v-model="searchQuery" placeholder="Search..."/>
       </div>
       <div class="overflow-x-auto rounded-lg border border-gray-200">
         <table class="w-full text-sm">
