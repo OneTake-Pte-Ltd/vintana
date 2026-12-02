@@ -334,6 +334,26 @@ const DDL = [
     PRIMARY KEY (scenario_id, platform, cycle)
   )`,
 
+  // Payment cards (cards.js). exp_month: YYYY-MM, the month printed on the card (MM/YY); the card works until its end.
+  // replaced_by: the card that replaces this one while its expenses are being moved over; it is deleted once none is left.
+  `CREATE TABLE IF NOT EXISTS payment_cards (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    last4       TEXT NOT NULL,
+    exp_month   TEXT NOT NULL,
+    replaced_by INTEGER REFERENCES payment_cards(id),
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT DEFAULT (datetime('now'))
+  )`,
+
+  // The expense categories a card is meant for (e.g. a COGS card). A default, not a rule: it suggests the card for an
+  // expense of that category, and flags an expense paid by a card meant for other categories.
+  `CREATE TABLE IF NOT EXISTS payment_card_categories (
+    card_id     INTEGER NOT NULL REFERENCES payment_cards(id) ON DELETE CASCADE,
+    category_id INTEGER NOT NULL REFERENCES expense_categories(id) ON DELETE CASCADE,
+    PRIMARY KEY (card_id, category_id)
+  )`,
+
   // The base scenario's runway, one figure per day (runwayHistory.js). days: null when the company isn't burning cash.
   `CREATE TABLE IF NOT EXISTS runway_history (
     day         TEXT PRIMARY KEY,
@@ -395,6 +415,8 @@ const ADDED_COLUMNS = {
   expense_items: {
     subcategory_id: 'INTEGER REFERENCES expense_subcategories(id)',
     billing_threshold: 'INTEGER', // cents: for expenses billed each time spend reaches this amount
+    card_id: 'INTEGER REFERENCES payment_cards(id)', // the card that pays it (cards.js); null: no card yet
+    not_by_card: 'INTEGER NOT NULL DEFAULT 0',       // 1: not paid by card (bank transfer, direct debit...)
   },
   // A budget line can have its own billing schedule (an expense made by merging several expenses from one company:
   // each one became a line and kept its rhythm). NULL recurrence: the line follows its expense's schedule.
@@ -430,7 +452,7 @@ const ADDED_COLUMNS = {
 
 const ADDED_TABLES = ['expense_subcategories', 'bank_accounts', 'bank_balances', 'statement_imports', 'statement_drafts', 'bank_transactions', 'fx_rates', 'live_balances', 'expense_budget_lines',
   'product_families', 'product_lines', 'pw_plans', 'pw_mrr', 'line_growth', 'runway_history',
-  'sub_subscriptions', 'sub_charges', 'sub_churn'];
+  'sub_subscriptions', 'sub_charges', 'sub_churn', 'payment_cards', 'payment_card_categories'];
 
 // Changes whenever the lists above change, so new upgrades run once on every database, then never again
 const UPGRADES_SIGNATURE = JSON.stringify([ADDED_TABLES, Object.entries(ADDED_COLUMNS).map(([t, c]) => [t, Object.keys(c)])]);
@@ -506,7 +528,7 @@ export async function ensureSchemaUpgrades() {
 
 export async function resetAllData() {
   const tables = [
-    'bank_transactions', 'statement_imports', 'bank_balances', 'bank_accounts', 'fx_rates', 'runway_history',
+    'payment_card_categories', 'payment_cards', 'bank_transactions', 'statement_imports', 'bank_balances', 'bank_accounts', 'fx_rates', 'runway_history',
     'sub_subscriptions', 'sub_charges', 'sub_churn', 'line_growth', 'pw_mrr', 'pw_plans', 'product_lines', 'product_families',
     'funding_events', 'cash_actuals', 'scenario_employees',
     'employee_overrides', 'employees', 'revenue_values',
