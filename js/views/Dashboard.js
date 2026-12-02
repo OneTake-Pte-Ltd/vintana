@@ -16,6 +16,7 @@ import { saveRunwayDay, loadRunwayHistory, today } from '../runwayHistory.js';
 import { loadCategoryLookups } from '../expenses.js';
 import { loadSubscriptionCash, payoutLine } from '../subscriptions.js';
 import { addDays, localToday } from '../payouts.js';
+import { useSort } from '../sort.js';
 import ExpenseModal from '../../components/ExpenseModal.js';
 import EmployeeModal from '../../components/EmployeeModal.js';
 
@@ -77,6 +78,13 @@ export default {
     const grandTotal = computed(() => payoutsTotal.value - renewalsTotal.value - payrollTotal.value);
     const movements = computed(() => [...payoutsDue.value, ...renewals.value, ...payrollDue.value]
       .sort((x, y) => x.date - y.date || (x.kind === 'payout') - (y.kind === 'payout')));
+    const movementSort = useSort('dashboard.upcoming', { col: 'date', asc: true });
+    const movementsShown = computed(() => movementSort.apply(movements.value, {
+      name: r => (r.name || '').toLowerCase(),
+      company: r => (r.company || '').toLowerCase(),
+      amount: r => r.amount,
+      date: r => r.date.getTime(),
+    }));
     const payrollLabel = computed(() => {
       const list = payrollDue.value;
       if (!list.length) return '';
@@ -327,7 +335,7 @@ export default {
 
     return {
       loading, mrr, mrrDelta, arr, arrDelta, cashBalance, cashSource, burnRate, runwayInfo, runwayText, runwayBar, runwayWhen, RUNWAY_DAYS,
-      mrrSeries, hasMrr, expensesByCat, marginNow, monthLabel, renewals, payrollDue, payoutsDue, movements, renewalsTotal, payrollTotal, payoutsTotal, grandTotal, payrollLabel, settlementsNow,
+      mrrSeries, hasMrr, expensesByCat, marginNow, monthLabel, renewals, payrollDue, payoutsDue, movements, movementSort, movementsShown, renewalsTotal, payrollTotal, payoutsTotal, grandTotal, payrollLabel, settlementsNow,
       categories, subcategories, editingExpenseId, editingEmployee, departments, scenarioIsBase, scenarioId, openCharge, loadData, loadLookups,
       mrrCanvasRef, expenseCanvasRef, marginCanvasRef, runwayCanvasRef, runwayHistory, HISTORY_DAYS, formatCents, formatRenewalDate, RENEWAL_DAYS,
     };
@@ -339,10 +347,10 @@ export default {
   <div v-else class="space-y-6">
     <!-- Row 1: KPI Cards -->
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-      <kpi-card title="MRR" :value="mrr" :delta="mrrDelta" subtitle="Monthly Recurring Revenue" />
-      <kpi-card title="ARR" :value="arr" :delta="arrDelta" subtitle="Annual Recurring Revenue" />
-      <kpi-card title="Cash Balance" :value="cashBalance !== null ? cashBalance : 'No data'" :format="cashBalance !== null ? 'currency' : 'text'" :subtitle="cashSource" />
-      <kpi-card title="Monthly Burn Rate" :value="burnRate <= 0 ? 'Net Positive' : burnRate" :format="burnRate <= 0 ? 'text' : 'currency'" />
+      <kpi-card title="MRR" :value="mrr" :delta="mrrDelta" subtitle="Monthly recurring revenue" />
+      <kpi-card title="ARR" :value="arr" :delta="arrDelta" subtitle="Annual recurring revenue" />
+      <kpi-card title="Cash balance" :value="cashBalance !== null ? cashBalance : 'No data'" :format="cashBalance !== null ? 'currency' : 'text'" :subtitle="cashSource" />
+      <kpi-card title="Monthly burn rate" :value="burnRate <= 0 ? 'Net positive' : burnRate" :format="burnRate <= 0 ? 'text' : 'currency'" />
     </div>
     <!-- Row 2: Charts -->
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -360,7 +368,7 @@ export default {
         <p v-if="!hasMrr" class="text-xs text-gray-400 text-center mt-2">Gross margin needs MRR. Sync ProfitWell in Settings.</p>
       </div>
     </div>
-    <!-- Row 3: Runway + Expenses by Category -->
+    <!-- Row 3: Runway + expenses by category -->
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <div class="bg-white rounded-xl border border-gray-200 p-5">
         <h2 class="text-sm font-semibold text-gray-700 mb-3">Runway</h2>
@@ -388,7 +396,7 @@ export default {
         </div>
       </div>
       <div class="bg-white rounded-xl border border-gray-200 p-5">
-        <h2 class="text-sm font-semibold text-gray-700 mb-3">Expenses by Category <span class="font-normal text-gray-400">this month</span></h2>
+        <h2 class="text-sm font-semibold text-gray-700 mb-3">Expenses by category <span class="font-normal text-gray-400">this month</span></h2>
         <chart-frame height="200px" title="Expenses by category, this month"><canvas ref="expenseCanvasRef"></canvas></chart-frame>
         <p v-if="expensesByCat.length === 0" class="text-sm text-gray-400 text-center py-8">No expense data for this month</p>
       </div>
@@ -403,20 +411,20 @@ export default {
       <table class="w-full text-sm whitespace-nowrap">
         <thead>
           <tr class="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
-            <th class="sticky-col pb-2 pr-3 font-medium">Name</th>
-            <th class="pb-2 pr-3 font-medium">Company</th>
-            <th class="pb-2 font-medium text-right">Amount</th>
-            <th class="pb-2 font-medium text-right">Date</th>
+            <sort-th :sort="movementSort" col="name" class="sticky-col pb-2 pr-3 font-medium">Name</sort-th>
+            <sort-th :sort="movementSort" col="company" class="pb-2 pr-3 font-medium">Company</sort-th>
+            <sort-th :sort="movementSort" col="amount" align="right" class="pb-2 font-medium">Amount</sort-th>
+            <sort-th :sort="movementSort" col="date" align="right" class="pb-2 font-medium">Date</sort-th>
           </tr>
         </thead>
         <tbody>
-          <!-- Every movement in date order. Settlements (money in) are green; a charge opens its expense, or the person's payroll -->
-          <template v-for="r in movements" :key="r.key">
+          <!-- Every movement, in date order unless sorted by another column. Settlements (money in) are green; a charge opens its expense, or the person's payroll -->
+          <template v-for="r in movementsShown" :key="r.key">
             <tr v-if="r.kind === 'payout'" class="border-b border-gray-50 bg-emerald-50/40">
               <td class="sticky-col py-2.5 pr-3 text-gray-900" style="background-color:inherit">{{ r.name }}
                 <span class="ml-1 inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px]">Settlement</span></td>
               <td class="py-2.5 text-gray-500">{{ r.company }}</td>
-              <td class="py-2.5 text-right text-emerald-700 font-medium" :title="formatCents(r.gross) + ' of sales excl. VAT, minus ' + formatCents(r.fees) + ' fees'">+{{ formatCents(r.amount) }}</td>
+              <td class="py-2.5 text-right tabular-nums text-emerald-700 font-medium" :title="formatCents(r.gross) + ' of sales excl. VAT, minus ' + formatCents(r.fees) + ' fees'">+{{ formatCents(r.amount) }}</td>
               <td class="py-2.5 text-right text-gray-500">{{ formatRenewalDate(r) }}</td>
             </tr>
             <tr v-else @click="openCharge(r)" @keydown.enter="openCharge(r)" tabindex="0"
@@ -424,7 +432,7 @@ export default {
               <td class="sticky-col py-2.5 pr-3 text-gray-900">{{ r.name }}
                 <span v-if="r.kind === 'payroll'" class="ml-1 inline-flex items-center px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 text-[11px]">Payroll</span></td>
               <td class="py-2.5 text-gray-500">{{ r.company || '' }}</td>
-              <td class="py-2.5 text-right text-gray-900">{{ formatCents(r.amount) }}</td>
+              <td class="py-2.5 text-right tabular-nums text-gray-900">{{ formatCents(r.amount) }}</td>
               <td class="py-2.5 text-right text-gray-500" :title="r.estimated ? 'Estimated from the monthly spend' : ''">{{ r.estimated ? '≈ ' : '' }}{{ formatRenewalDate(r) }}</td>
             </tr>
           </template>

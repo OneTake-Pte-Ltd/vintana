@@ -13,7 +13,7 @@ const CAT_ROWS = [
   { db: 'Research & Development', key: 'rd', label: 'Total R&D (incl. payroll)' },
   { db: 'Sales & Marketing', key: 'sm', label: 'Total S&M (incl. payroll)' },
   { db: 'General & Administrative', key: 'ga', label: 'Total G&A (incl. payroll)' },
-  { db: 'Uncategorized / Other', key: 'other', label: 'Total Other' },
+  { db: 'Uncategorized / Other', key: 'other', label: 'Total other' },
 ];
 
 export default {
@@ -36,7 +36,7 @@ export default {
     const months = ref([]);
 
     const currentCash = ref(0);
-    const cashSource = ref(''); // shown under Cash Balance when live balances are used
+    const cashSource = ref(''); // shown under Cash balance when live balances are used
     const burnRate = ref(0);
 
     const chartRef = ref(null);
@@ -200,7 +200,7 @@ export default {
         runway.value = await loadRunway(sid, currentCash.value, burnRate.value, settings.value);
         if (run !== loadSeq) return;
       } catch (e) {
-        if (run === loadSeq) toast('Failed to load cash flow: ' + e.message, 'error');
+        if (run === loadSeq) toast('Failed to load cashflow: ' + e.message, 'error');
       } finally {
         if (run === loadSeq) {
           loading.value = false;
@@ -221,7 +221,7 @@ export default {
       const zeroIdx = rows.findIndex(r => r.endCash <= 0);
       const datasets = [
         {
-          label: 'Cash Balance', data,
+          label: 'Cash balance', data,
           borderColor: '#6366f1', backgroundColor: 'rgba(99, 102, 241, 0.08)',
           fill: true, tension: 0.3, pointRadius: 3, pointHoverRadius: 6,
         },
@@ -315,14 +315,14 @@ export default {
     <!-- KPI Cards -->
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
       <div class="bg-white rounded-xl border border-gray-200 p-5">
-        <div class="text-xs font-medium text-gray-500 uppercase tracking-wider mb-1">Cash Balance</div>
+        <div class="text-xs font-medium text-gray-500 uppercase tracking-wider mb-1">Cash balance</div>
         <div class="text-2xl font-bold text-gray-900">{{ formatCents(currentCash) }}</div>
         <div v-if="cashSource" class="text-xs text-gray-400 mt-1">{{ cashSource }}</div>
       </div>
       <div class="bg-white rounded-xl border border-gray-200 p-5">
-        <div class="text-xs font-medium text-gray-500 uppercase tracking-wider mb-1">Monthly Burn Rate</div>
+        <div class="text-xs font-medium text-gray-500 uppercase tracking-wider mb-1">Monthly burn rate</div>
         <div class="text-2xl font-bold" :class="burnRate <= 0 ? 'text-emerald-600' : 'text-gray-900'">
-          {{ burnRate <= 0 ? 'Net Positive' : formatCents(burnRate) }}
+          {{ burnRate <= 0 ? 'Net positive' : formatCents(burnRate) }}
         </div>
       </div>
       <div class="bg-white rounded-xl border border-gray-200 p-5">
@@ -336,7 +336,7 @@ export default {
 
     <!-- Projected cash balance, with the subscription settlements of each forecast month -->
     <div class="bg-white rounded-xl border border-gray-200 p-5">
-      <h2 class="text-sm font-semibold text-gray-700 mb-1">Projected Cash Balance</h2>
+      <h2 class="text-sm font-semibold text-gray-700 mb-1">Projected cash balance</h2>
       <p class="text-xs text-gray-400 mb-4">{{ settledRows ? 'Months after the last closed month count the settlements expected from Paddle, Hotmart and Airwallex (see the Cash Calendar).' : 'Forecast months use MRR. Set up the subscription platforms in Settings to use their expected settlements instead.' }}</p>
       <chart-frame height="300px" title="Projected cash balance"><canvas ref="chartRef" role="img" aria-label="Projected cash balance by month"></canvas></chart-frame>
       <p v-if="waterfall.length === 0" class="text-sm text-gray-400 text-center py-8">No data for this period</p>
@@ -345,13 +345,13 @@ export default {
 
     <!-- Waterfall Table -->
     <div class="bg-white rounded-xl border border-gray-200">
-      <h2 class="text-sm font-semibold text-gray-700 px-5 pt-5 mb-3">Cashflow Waterfall</h2>
+      <h2 class="text-sm font-semibold text-gray-700 px-5 pt-5 mb-3">Cashflow waterfall</h2>
       <div class="overflow-x-auto">
         <table class="w-full text-xs whitespace-nowrap">
           <thead>
             <tr class="border-b border-gray-200 text-gray-500 uppercase tracking-wider">
               <th class="text-left py-2 px-4 font-medium sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-white z-10 min-w-[9rem] md:min-w-[200px]"></th>
-              <th v-for="r in waterfall" :key="r.month" class="text-right py-2 px-3 font-medium min-w-[100px]">
+              <th v-for="r in waterfall" :key="r.month" class="text-right tabular-nums py-2 px-3 font-medium min-w-[100px]">
                 <div>{{ monthLabel(r.month) }}</div>
                 <div :class="['text-[10px] normal-case tracking-normal font-normal', r.isBank ? 'text-emerald-600' : 'text-gray-400']" :title="r.isBank ? 'From bank statements' : r.settled ? 'From the plan, with the expected subscription settlements' : 'From the plan'">{{ r.isBank ? 'Bank' : 'Plan' }}</div>
               </th>
@@ -359,40 +359,40 @@ export default {
           </thead>
           <tbody class="text-sm">
             <tr class="border-b border-gray-100">
-              <td class="py-2 px-4 font-medium text-gray-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-white z-10">Starting Cash Balance</td>
-              <td v-for="r in waterfall" :key="r.month" class="text-right py-2 px-3 text-gray-900">{{ formatCents(r.startCash) }}</td>
+              <td class="py-2 px-4 font-medium text-gray-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-white z-10">Starting cash balance</td>
+              <td v-for="r in waterfall" :key="r.month" class="text-right tabular-nums py-2 px-3 text-gray-900">{{ formatCents(r.startCash) }}</td>
             </tr>
             <tr class="border-b border-gray-100 bg-emerald-50/50">
               <td class="py-2 px-4 text-emerald-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-emerald-50/50 z-10" title="Bank months: money received from customers. Plan months after the last closed month: expected settlements from the subscription platforms, after fees and churn. Earlier plan months: MRR.">+ Revenue</td>
-              <td v-for="r in waterfall" :key="r.month" class="text-right py-2 px-3 text-emerald-700" :title="r.isBank ? 'Received (bank statements)' : r.settled ? 'Expected settlements' : 'MRR'">{{ formatCents(r.revenue) }}</td>
+              <td v-for="r in waterfall" :key="r.month" class="text-right tabular-nums py-2 px-3 text-emerald-700" :title="r.isBank ? 'Received (bank statements)' : r.settled ? 'Expected settlements' : 'MRR'">{{ formatCents(r.revenue) }}</td>
             </tr>
             <tr v-for="p in syncedPlatforms" :key="p" class="border-b border-gray-100 bg-emerald-50/30">
               <td class="py-1.5 pl-8 pr-4 text-xs text-emerald-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-emerald-50/30 z-10">{{ PLATFORM_LABELS[p] }} settlements</td>
-              <td v-for="r in waterfall" :key="r.month" class="text-right py-1.5 px-3 text-xs text-emerald-700">{{ r.settled ? formatCents(r.subs[p]) : '' }}</td>
+              <td v-for="r in waterfall" :key="r.month" class="text-right tabular-nums py-1.5 px-3 text-xs text-emerald-700">{{ r.settled ? formatCents(r.subs[p]) : '' }}</td>
             </tr>
             <tr class="border-b border-gray-100 bg-emerald-50/50">
-              <td class="py-2 px-4 text-emerald-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-emerald-50/50 z-10">+ Funding / Cash Injections <router-link to="/funding" class="ml-1 text-xs text-indigo-600 hover:text-indigo-800">Edit</router-link></td>
-              <td v-for="r in waterfall" :key="r.month" class="text-right py-2 px-3 text-emerald-700">{{ formatCents(r.funding) }}</td>
+              <td class="py-2 px-4 text-emerald-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-emerald-50/50 z-10">+ Funding / cash injections <router-link to="/funding" class="ml-1 text-xs text-indigo-600 hover:text-indigo-800">Edit</router-link></td>
+              <td v-for="r in waterfall" :key="r.month" class="text-right tabular-nums py-2 px-3 text-emerald-700">{{ formatCents(r.funding) }}</td>
             </tr>
             <tr v-if="waterfall.some(r => r.otherIn)" class="border-b border-gray-100 bg-emerald-50/50">
               <td class="py-2 px-4 text-emerald-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-emerald-50/50 z-10">+ Interest, tax refunds, other</td>
-              <td v-for="r in waterfall" :key="r.month" class="text-right py-2 px-3 text-emerald-700">{{ formatCents(r.otherIn) }}</td>
+              <td v-for="r in waterfall" :key="r.month" class="text-right tabular-nums py-2 px-3 text-emerald-700">{{ formatCents(r.otherIn) }}</td>
             </tr>
             <tr v-for="cat in CAT_ROWS" :key="cat.key" class="border-b border-gray-100">
               <td class="py-2 px-4 text-red-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-white z-10">- {{ cat.label }}</td>
-              <td v-for="r in waterfall" :key="r.month" class="text-right py-2 px-3 text-red-700">{{ formatCents(r[cat.key]) }}</td>
+              <td v-for="r in waterfall" :key="r.month" class="text-right tabular-nums py-2 px-3 text-red-700">{{ formatCents(r[cat.key]) }}</td>
             </tr>
             <tr v-if="waterfall.some(r => r.unexplained)" class="border-b border-gray-100">
               <td class="py-2 px-4 text-gray-500 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-white z-10" title="Difference between the bank balances and the flows above: exchange-rate movements between months, or lines not linked">± Exchange rates and unlinked lines</td>
-              <td v-for="r in waterfall" :key="r.month" class="text-right py-2 px-3 text-gray-500">{{ r.unexplained ? formatCents(r.unexplained) : '' }}</td>
+              <td v-for="r in waterfall" :key="r.month" class="text-right tabular-nums py-2 px-3 text-gray-500">{{ r.unexplained ? formatCents(r.unexplained) : '' }}</td>
             </tr>
             <tr class="border-b border-gray-200 bg-gray-50 font-semibold">
-              <td class="py-2.5 px-4 text-gray-900 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-gray-50 z-10">Net Cashflow</td>
-              <td v-for="r in waterfall" :key="r.month" class="text-right py-2.5 px-3" :class="r.net >= 0 ? 'text-emerald-700' : 'text-red-700'">{{ formatCents(r.net) }}</td>
+              <td class="py-2.5 px-4 text-gray-900 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-gray-50 z-10">Net cashflow</td>
+              <td v-for="r in waterfall" :key="r.month" class="text-right tabular-nums py-2.5 px-3" :class="r.net >= 0 ? 'text-emerald-700' : 'text-red-700'">{{ formatCents(r.net) }}</td>
             </tr>
             <tr class="font-bold">
-              <td class="py-2.5 px-4 text-gray-900 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-white z-10">Ending Cash Balance</td>
-              <td v-for="r in waterfall" :key="r.month" class="text-right py-2.5 px-3" :class="r.endCash < 0 ? 'text-red-700' : 'text-gray-900'">{{ formatCents(r.endCash) }}</td>
+              <td class="py-2.5 px-4 text-gray-900 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-white z-10">Ending cash balance</td>
+              <td v-for="r in waterfall" :key="r.month" class="text-right tabular-nums py-2.5 px-3" :class="r.endCash < 0 ? 'text-red-700' : 'text-gray-900'">{{ formatCents(r.endCash) }}</td>
             </tr>
           </tbody>
         </table>
@@ -431,7 +431,7 @@ export default {
     <!-- Month-end balances, per bank account -->
     <div class="bg-white rounded-xl border border-gray-200 p-5">
       <div class="flex items-center justify-between mb-1 flex-wrap gap-2">
-        <h2 class="text-sm font-semibold text-gray-700">Month-end Bank Balances</h2>
+        <h2 class="text-sm font-semibold text-gray-700">Month-end bank balances</h2>
         <router-link to="/statements" class="text-sm text-indigo-600 hover:text-indigo-700">Import bank statements</router-link>
       </div>
       <p class="text-xs text-gray-400 mb-3">Each account in its own currency. Statements fill these in; you can also type a balance. Total cash is the sum, converted into {{ currency }} at each month-end rate.</p>
@@ -454,7 +454,7 @@ export default {
                   @blur="saveBalance(a.id, m, $event.target.value)"
                   :aria-label="accountLabel(a) + ' balance at the end of ' + monthLabel(m)"
                   class="w-36 px-2 py-1 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  placeholder="—"/>
+                  placeholder="-"/>
               </td>
               <td class="py-2 text-right tabular-nums whitespace-nowrap" :class="totalsByMonth[m] && !totalsByMonth[m].complete ? 'text-gray-400' : 'text-gray-900'"
                 :title="totalsByMonth[m] && !totalsByMonth[m].complete ? 'Some accounts have no balance for this month' : ''">

@@ -9,6 +9,7 @@ import {
 } from '../statements.js';
 import { loadCategoryLookups, subcategoryOptions } from '../expenses.js';
 import { revenueChecks, applyRevenueFix } from '../revenueChecks.js';
+import { useSort } from '../sort.js';
 import ExpenseModal from '../../components/ExpenseModal.js';
 import EmployeeModal from '../../components/EmployeeModal.js';
 
@@ -246,10 +247,24 @@ export default {
     const reviewAccount = computed(() => accounts.value.find(a => a.id === review.value?.accountId) || null);
     const currencyMismatch = computed(() => reviewAccount.value && review.value.currency && reviewAccount.value.currency !== review.value.currency);
 
-    const rowsShown = computed(() => {
+    const lineSort = useSort('bank.review', { col: null, asc: true });
+    const lineSearch = ref('');
+    const rowsInFilter = computed(() => {
       if (!review.value) return [];
       return filter.value === 'decide' ? review.value.rows.filter(r => r.flagged) : review.value.rows;
     });
+    const rowsShown = computed(() => {
+      const q = lineSearch.value.trim().toLowerCase();
+      const rows = q ? rowsInFilter.value.filter(r => [r.description, r.counterparty, r.note]
+        .some(v => (v || '').toLowerCase().includes(q))) : rowsInFilter.value;
+      return lineSort.apply(rows, {
+        date: r => r.date || '',
+        description: r => (r.description || '').toLowerCase(),
+        amount: r => r.amount,
+        kind: r => kindLabel(r.kind).toLowerCase(),
+      });
+    });
+    const rowsShownTotal = computed(() => rowsShown.value.reduce((t, r) => t + (r.amount || 0), 0));
     const flaggedCount = computed(() => review.value ? review.value.rows.filter(r => r.flagged).length : 0);
     const toDecide = computed(() => review.value ? review.value.rows.filter(needsDecision).length : 0);
     const totals = computed(() => {
@@ -540,10 +555,13 @@ export default {
       if (sessionImports.value.length) await refreshDiscrepancies();
     };
 
-    const confirmDelete = ref(null);
-    const doDelete = async () => {
-      const h = confirmDelete.value;
-      confirmDelete.value = null;
+    const confirm = inject('confirm');
+    const askDelete = async h => {
+      if (!await confirm({
+        title: 'Delete this import?',
+        message: `${h.file_name}: its lines, the month-end balances it recorded and the funding events it created are removed. Providers it added stay.`,
+        confirmLabel: 'Delete',
+      })) return;
       try {
         await deleteImport(h.id);
         toast('Import deleted', 'success');
@@ -552,6 +570,23 @@ export default {
     };
     const issues = h => JSON.parse(h.discrepancies || '[]');
     const openIssues = h => issues(h).filter(d => !d.applied).length;
+
+    const historySort = useSort('bank.history', { col: null, asc: true });
+    const historySearch = ref('');
+    const historyAccount = h => h.label || h.bank_name || 'Deleted account';
+    const historyShown = computed(() => {
+      const q = historySearch.value.trim().toLowerCase();
+      const rows = q ? history.value.filter(h => [h.file_name, historyAccount(h), h.read_by]
+        .some(v => (v || '').toLowerCase().includes(q))) : history.value;
+      return historySort.apply(rows, {
+        account: h => historyAccount(h).toLowerCase(),
+        period: h => h.period_start || '',
+        file: h => (h.file_name || '').toLowerCase(),
+        lines: h => h.transaction_count ?? null,
+        closing: h => h.closing_balance ?? null,
+        issues: h => openIssues(h),
+      });
+    });
 
     const statusLabel = {
       queued: 'Waiting', reading: 'Reading...', review: 'Ready to review', saving: 'Saving...',
@@ -564,11 +599,12 @@ export default {
       SELECT, INPUT, KIND_OPTIONS, creating, createExpense, onCreated, departments, loadLookups, accounts, providers, providerGroups, categories, employees, planned, history, queue,
       discrepancies, checking, dStyle, sessionImportsCount, discrepancyFixes, elapsed, progressText, employeeName, subOptionsFor, onNewCategory, onNewRecurrence, subcategories,
       dragging, filter, fileInput, openHistory, active, review, reviewAccount, currencyMismatch, rowsShown, toDecide, flaggedCount, totals,
-      canSave, confirmDelete, statusLabel, unreadNotice, dismissUnread, readAnyway, clearFinished, cleanCount, waitingCount, bulk, saveAllClean,
+      canSave, askDelete, statusLabel, unreadNotice, dismissUnread, readAnyway, clearFinished, cleanCount, waitingCount, bulk, saveAllClean,
       refreshDiscrepancies, revChecks, revFixing, revShowAll, applyRevCheck, scrollToUpload,
       onPick, onDrop, onAccountChange, setKind, providerChoice, setProvider, setEmployee, setFunding, save, discard,
-      removeFromList, fix, recheck, editing, editExpense, onEditClose, doDelete, issues, openIssues, needsDecision, kindLabel, accountLabel,
+      removeFromList, fix, recheck, editing, editExpense, onEditClose, issues, openIssues, needsDecision, kindLabel, accountLabel,
       money, formatCents, monthLabelFull, fmtDate, fmtShort,
+      lineSort, lineSearch, rowsInFilter, rowsShownTotal, historySort, historySearch, historyShown, historyAccount,
     };
   },
   template: `
@@ -707,18 +743,19 @@ export default {
           </ul>
         </div>
 
-        <div class="px-5 pt-4 flex items-center gap-2">
+        <div class="px-5 pt-4 flex items-center gap-2 flex-wrap">
           <button @click="filter = 'decide'" :class="['px-3 py-1.5 text-sm rounded-md', filter === 'decide' ? 'bg-indigo-600 text-white' : 'text-gray-600 hover:bg-gray-50']">To check ({{ flaggedCount }})</button>
           <button @click="filter = 'all'" :class="['px-3 py-1.5 text-sm rounded-md', filter === 'all' ? 'bg-indigo-600 text-white' : 'text-gray-600 hover:bg-gray-50']">All lines ({{ review.rows.length }})</button>
+          <search-input v-model="lineSearch" placeholder="Search bank lines..." aria-label="Search bank lines" class="w-full sm:w-64 sm:ml-auto"/>
         </div>
         <div class="overflow-x-auto p-2">
           <table class="w-full text-sm">
             <thead>
               <tr class="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
-                <th class="sticky-col px-3 py-2 font-medium">Date</th>
-                <th class="px-3 py-2 font-medium">Bank line</th>
-                <th class="px-3 py-2 font-medium text-right">Amount</th>
-                <th class="px-3 py-2 font-medium">Type</th>
+                <sort-th :sort="lineSort" col="date" class="sticky-col px-3 py-2 font-medium">Date</sort-th>
+                <sort-th :sort="lineSort" col="description" class="px-3 py-2 font-medium">Bank line</sort-th>
+                <sort-th :sort="lineSort" col="amount" align="right" class="px-3 py-2 font-medium">Amount</sort-th>
+                <sort-th :sort="lineSort" col="kind" class="px-3 py-2 font-medium">Type</sort-th>
                 <th class="px-3 py-2 font-medium min-w-[12rem] md:min-w-[16rem]">Linked to</th>
               </tr>
             </thead>
@@ -796,8 +833,16 @@ export default {
                   <span v-else class="text-gray-400 text-xs">{{ r.kind === 'transfer' ? 'Not counted: money stays in the company' : r.kind === 'ignore' ? 'Not counted' : 'Counted in Cashflow' }}</span>
                 </td>
               </tr>
-              <tr v-if="!rowsShown.length"><td colspan="5" class="px-3 py-6 text-center text-gray-400">{{ filter === 'decide' ? 'The model was sure about every line. Look through "All lines" if you want, then save.' : 'No lines on this statement.' }}</td></tr>
+              <tr v-if="!rowsShown.length"><td colspan="5" class="px-3 py-6 text-center text-gray-400">{{ lineSearch.trim() && rowsInFilter.length ? 'No bank lines match your search.' : filter === 'decide' ? 'The model was sure about every line. Look through "All lines" if you want, then save.' : 'No lines on this statement.' }}</td></tr>
             </tbody>
+            <tfoot v-if="rowsShown.length">
+              <tr class="border-t border-gray-200 font-semibold text-gray-900">
+                <td class="sticky-col px-3 py-2">Total</td>
+                <td class="px-3 py-2 text-xs font-normal text-gray-500">{{ rowsShown.length }} line{{ rowsShown.length !== 1 ? 's' : '' }}</td>
+                <td :class="['px-3 py-2 text-right tabular-nums whitespace-nowrap', rowsShownTotal < 0 ? 'text-red-700' : 'text-emerald-700']">{{ money(rowsShownTotal) }}</td>
+                <td colspan="2"></td>
+              </tr>
+            </tfoot>
           </table>
         </div>
         <div class="p-5 border-t border-gray-100 flex items-center justify-end gap-3 flex-wrap">
@@ -837,24 +882,27 @@ export default {
 
       <!-- History -->
       <div class="bg-white rounded-xl border border-gray-200">
-        <h2 class="text-sm font-semibold text-gray-700 px-5 pt-5 pb-3">Imported statements</h2>
+        <div class="px-5 pt-5 pb-3 flex items-center justify-between gap-3 flex-wrap">
+          <h2 class="text-sm font-semibold text-gray-700">Imported statements</h2>
+          <search-input v-if="history.length" v-model="historySearch" placeholder="Search file or account..." aria-label="Search imported statements" class="w-full sm:w-64"/>
+        </div>
         <div class="overflow-x-auto">
           <table class="w-full text-sm">
             <thead>
               <tr class="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
-                <th class="sticky-col px-5 py-2 font-medium">Account</th>
-                <th class="px-3 py-2 font-medium">Period</th>
-                <th class="px-3 py-2 font-medium">File</th>
-                <th class="px-3 py-2 font-medium text-right">Lines</th>
-                <th class="px-3 py-2 font-medium text-right">Closing balance</th>
-                <th class="px-3 py-2 font-medium">Discrepancies</th>
+                <sort-th :sort="historySort" col="account" class="sticky-col px-5 py-2 font-medium">Account</sort-th>
+                <sort-th :sort="historySort" col="period" class="px-3 py-2 font-medium">Period</sort-th>
+                <sort-th :sort="historySort" col="file" class="px-3 py-2 font-medium">File</sort-th>
+                <sort-th :sort="historySort" col="lines" align="right" class="px-3 py-2 font-medium">Lines</sort-th>
+                <sort-th :sort="historySort" col="closing" align="right" class="px-3 py-2 font-medium">Closing balance</sort-th>
+                <sort-th :sort="historySort" col="issues" class="px-3 py-2 font-medium">Discrepancies</sort-th>
                 <th class="px-5 py-2"></th>
               </tr>
             </thead>
             <tbody>
-              <template v-for="h in history" :key="h.id">
+              <template v-for="h in historyShown" :key="h.id">
                 <tr class="border-b border-gray-50">
-                  <td class="sticky-col px-5 py-2.5 text-gray-900 whitespace-nowrap">{{ h.label || h.bank_name || 'Deleted account' }}</td>
+                  <td class="sticky-col px-5 py-2.5 text-gray-900 whitespace-nowrap">{{ historyAccount(h) }}</td>
                   <td class="px-3 py-2.5 text-gray-600 whitespace-nowrap">{{ fmtDate(h.period_start) }} to {{ fmtDate(h.period_end) }}</td>
                   <td class="px-3 py-2.5 text-gray-500 max-w-[14rem]">
                     <div class="truncate">{{ h.file_name }}</div>
@@ -869,7 +917,7 @@ export default {
                   </td>
                   <td class="px-5 py-2.5 text-right whitespace-nowrap">
                     <button @click="recheck(h)" class="text-xs text-indigo-600 hover:text-indigo-800 mr-3">Check again</button>
-                    <button @click="confirmDelete = h" class="text-xs text-red-500 hover:text-red-700">Delete</button>
+                    <button @click="askDelete(h)" class="text-xs text-red-500 hover:text-red-700">Delete</button>
                   </td>
                 </tr>
                 <tr v-if="openHistory === h.id">
@@ -893,7 +941,7 @@ export default {
                   </td>
                 </tr>
               </template>
-              <tr v-if="!history.length"><td colspan="7" class="px-5 py-6 text-center text-gray-400">No statements imported yet</td></tr>
+              <tr v-if="!historyShown.length"><td colspan="7" class="px-5 py-6 text-center text-gray-400">{{ history.length ? 'No imported statements match your search.' : 'No statements imported yet.' }}</td></tr>
             </tbody>
           </table>
         </div>
@@ -907,16 +955,6 @@ export default {
       <expense-modal v-if="editing" :item-id="editing.itemId" :categories="categories" :subcategories="subcategories"
         @saved="editing.changed = true" @lookups-changed="loadLookups" @close="onEditClose"/>
 
-      <div v-if="confirmDelete" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-        <div class="bg-white rounded-xl p-6 max-w-sm" role="dialog" aria-modal="true">
-          <h3 class="text-lg font-semibold text-gray-900 mb-2">Delete this import?</h3>
-          <p class="text-sm text-gray-600 mb-6">{{ confirmDelete.file_name }}: its lines, the month-end balances it recorded and the funding events it created are removed. Providers it added stay.</p>
-          <div class="flex justify-end gap-3">
-            <button @click="confirmDelete = null" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
-            <button @click="doDelete" class="px-4 py-2 text-sm bg-red-600 text-white rounded-lg hover:bg-red-700">Delete</button>
-          </div>
-        </div>
-      </div>
     </div>
   `,
 };

@@ -85,6 +85,7 @@ Financial planning app for OneTake AI: expenses, payroll, revenue, cash, P&L, fu
 ## Writing
 
 * Labels, buttons and headings are in sentence case: "Start month", "Add expense", not "Start Month".
+* Page names are proper names and keep their capitals wherever they appear: "Cash Calendar", "Bank Statements", "Profit & Loss" ("Open the Cash Calendar").
 * Write in plain, short sentences that say what happens ("Expenses with no card"), without jargon.
 * Never use em dashes; use a semicolon, a colon or a comma instead.
 * Say "OneTake AI" for the company and "OneTake" for the product.
