@@ -5,6 +5,7 @@ import { loadScenarioEmployees, employeeCost, isEmployedIn, DEFAULT_DEPT_MAPPING
 import { recomputeComputedExpenses } from '../budget.js';
 import EmployeeModal from '../../components/EmployeeModal.js';
 import { trendConfig, stackedConfig, persistentRef, EXPANDED_LEGEND } from '../miniCharts.js';
+import { useSort } from '../sort.js';
 
 const COLORS = ['#6366f1','#10b981','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#ec4899','#84cc16','#f97316','#14b8a6'];
 
@@ -17,15 +18,15 @@ export default {
     const dateRange = inject('dateRange');
     const settings = inject('settings');
     const toast = inject('toast');
+    const confirm = inject('confirm');
 
     const employees = ref([]);
     const loading = ref(true);
     const deptFilter = ref('');
-    const sortCol = ref('name');
-    const sortAsc = ref(true);
+    const search = ref('');
+    const sort = useSort('payroll', { col: 'name', asc: true });
     const showModal = ref(false);
     const editingEmployee = ref(null);
-    const confirmDelete = ref(null);
     const route = VueRouter.useRoute();
     const router = VueRouter.useRouter();
     const scenarioIsBase = ref(true);
@@ -76,7 +77,7 @@ export default {
       const months = generateMonthRange(dateRange.value.start, dateRange.value.end);
       const labels = months.map(monthLabel);
       const costIn = (m, list) => list.filter(e => isEmployedIn(e, m)).reduce((s, e) => s + empCost(e), 0);
-      if (trendMode.value !== 'stacked') return trendConfig(labels, months.map(m => costIn(m, employees.value)), 'Total Payroll');
+      if (trendMode.value !== 'stacked') return trendConfig(labels, months.map(m => costIn(m, employees.value)), 'Total payroll');
       const donutOrder = Object.keys(costByDept.value);
       const depts = [...new Set(employees.value.map(e => e.department || 'Unassigned'))]
         .sort((a, b) => (donutOrder.indexOf(a) + 1 || 99) - (donutOrder.indexOf(b) + 1 || 99) || a.localeCompare(b));
@@ -92,19 +93,25 @@ export default {
       const { start, end } = dateRange.value;
       return (e.start_date || '').slice(0, 7) <= end && (!e.end_date || e.end_date.slice(0, 7) >= start);
     };
+    // Search matches the name, role or department
+    const matchesSearch = e => {
+      const q = search.value.trim().toLowerCase();
+      return !q || [e.name, e.role, e.department].some(v => (v || '').toLowerCase().includes(q));
+    };
     const hiddenCount = computed(() => employees.value.filter(e => !isCurrent(e)
-      && (!deptFilter.value || e.department === deptFilter.value)).length);
+      && (!deptFilter.value || e.department === deptFilter.value) && matchesSearch(e)).length);
     const filteredEmployees = computed(() => {
       let list = deptFilter.value ? employees.value.filter(e => e.department === deptFilter.value) : employees.value;
       if (!showAll.value) list = list.filter(isCurrent);
-      const col = sortCol.value, asc = sortAsc.value ? 1 : -1;
-      return [...list].sort((a, b) => {
-        let va = col === 'total_cost' ? empCost(a) : a[col];
-        let vb = col === 'total_cost' ? empCost(b) : b[col];
-        if (va == null) return 1; if (vb == null) return -1;
-        return (typeof va === 'number' ? va - vb : String(va).localeCompare(String(vb))) * asc;
+      list = list.filter(matchesSearch);
+      return sort.apply(list, {
+        name: e => e.name, role: e => e.role, department: e => e.department,
+        salary_monthly: e => e.salary_monthly, tax_pct: e => e.tax_pct, total_cost: e => empCost(e),
+        start_date: e => e.start_date, end_date: e => e.end_date, last_paid: e => paidFor(e)?.total,
       });
     });
+    const shownSalary = computed(() => filteredEmployees.value.reduce((s, e) => s + (e.salary_monthly || 0), 0));
+    const shownCost = computed(() => filteredEmployees.value.reduce((s, e) => s + empCost(e), 0));
     // --- Inline edits: name, role and department. These describe the person, not a scenario assumption,
     // so they are saved on the employee record (or the scenario-only employee) whatever the scenario.
     const NEW_DEPT = '__new__';
@@ -112,10 +119,19 @@ export default {
       const known = new Set([...departments.value, ...Object.keys(settings.value?.dept_mapping || {}), ...Object.keys(DEFAULT_DEPT_MAPPING)]);
       return [{ value: null, label: 'None' }, ...[...known].sort().map(d => ({ value: d, label: d })), { value: NEW_DEPT, label: 'New department...' }];
     });
+    // "New department..." asks for its name in a dialog, then saves it on the employee
+    const newDept = ref(null); // { emp, name } while the dialog is open
+    function addDepartment() {
+      const name = newDept.value.name.trim();
+      if (!name) return;
+      const { emp } = newDept.value;
+      newDept.value = null;
+      saveField(emp, 'department', name);
+    }
     async function saveField(emp, field, value) {
       if (field === 'department' && value === NEW_DEPT) {
-        value = (window.prompt('Name of the new department') || '').trim();
-        if (!value) return;
+        newDept.value = { emp, name: '' };
+        return;
       }
       try {
         if (emp._source === 'scenario') await execute(`UPDATE scenario_employees SET ${field}=? WHERE id=?`, [value, emp._scenarioEmployeeId]);
@@ -135,16 +151,21 @@ export default {
       if (emp) openEdit(emp); else toast('This employee is not in the selected scenario', 'error');
     }
 
-    function toggleSort(c) { if (sortCol.value === c) sortAsc.value = !sortAsc.value; else { sortCol.value = c; sortAsc.value = true; } }
     function openAdd() { editingEmployee.value = null; showModal.value = true; }
     function openEdit(emp) { editingEmployee.value = emp; showModal.value = true; }
     async function onEmployeeSaved() { await loadEmployees(); await nextTick(); renderCharts(); }
     async function deleteEmployee(emp) {
+      const ok = await confirm({
+        title: 'Delete employee',
+        message: `Delete ${emp.name}? Their salary, dates and notes will be lost, and payroll in every month will no longer count them. This cannot be undone.`,
+        confirmLabel: 'Delete',
+      });
+      if (!ok) return;
       try {
         if (emp._source === 'scenario') await execute('DELETE FROM scenario_employees WHERE id=?', [emp._scenarioEmployeeId]);
         else if (scenarioIsBase.value) await execute('DELETE FROM employees WHERE id=?', [emp.id]);
-        else { toast('Cannot delete base employees in a non-base scenario', 'error'); confirmDelete.value = null; return; }
-        toast('Employee deleted', 'success'); confirmDelete.value = null;
+        else { toast('Cannot delete base employees in a non-base scenario', 'error'); return; }
+        toast('Employee deleted', 'success');
         recomputeComputedExpenses().catch(() => 0); // formulas can use headcount.total and payroll.total
         await loadEmployees(); await nextTick(); renderCharts();
       } catch (e) { toast('Delete failed: ' + e.message, 'error'); }
@@ -164,21 +185,21 @@ export default {
     onBeforeUnmount(() => { if (donutChart) donutChart.destroy(); });
     watch([scenarioId, dateRange], async () => { await loadEmployees(); await nextTick(); renderCharts(); }, { deep:true });
 
-    return { loading, filteredEmployees, paidFor, paidDiffers, monthLabel, showAll, hiddenCount, departments, deptOptions, saveField, deptFilter, sortCol, sortAsc, toggleSort,
-      totalCost, headcount, showModal, editingEmployee, openAdd, openEdit, onEmployeeSaved, scenarioId,
-      confirmDelete, deleteEmployee, empCost, donutCanvas, payrollTrend, trendMode, EXPANDED_LEGEND, formatCents, scenarioIsBase };
+    return { newDept, addDepartment, loading, filteredEmployees, paidFor, paidDiffers, monthLabel, showAll, hiddenCount, departments, deptOptions, saveField, deptFilter, search, sort,
+      shownSalary, shownCost, totalCost, headcount, showModal, editingEmployee, openAdd, openEdit, onEmployeeSaved, scenarioId,
+      deleteEmployee, empCost, donutCanvas, payrollTrend, trendMode, EXPANDED_LEGEND, formatCents, scenarioIsBase };
   },
   template: `
 <div class="space-y-6">
   <div class="flex items-center justify-between flex-wrap gap-3">
     <h1 class="text-2xl font-bold text-gray-900">Payroll</h1>
-    <button @click="openAdd" class="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors">+ Add Employee</button>
+    <button @click="openAdd" class="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors">+ Add employee</button>
   </div>
   <div v-if="loading" class="text-gray-400 py-12 text-center">Loading...</div>
   <template v-else>
     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
       <div class="bg-white rounded-xl border border-gray-200 p-5">
-        <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Monthly Payroll Cost</span>
+        <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Monthly payroll cost</span>
         <div class="text-2xl font-bold text-gray-900 mt-2">{{ formatCents(totalCost) }}</div>
       </div>
       <div class="bg-white rounded-xl border border-gray-200 p-5">
@@ -186,12 +207,12 @@ export default {
         <div class="text-2xl font-bold text-gray-900 mt-2">{{ headcount }}</div>
       </div>
       <div class="bg-white rounded-xl border border-gray-200 p-5">
-        <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Cost by Department</span>
+        <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Cost by department</span>
         <chart-frame height="160px" title="Payroll cost by department" class="mt-2"><canvas ref="donutCanvas"></canvas></chart-frame>
       </div>
       <div class="bg-white rounded-xl border border-gray-200 p-5">
         <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Payroll Over Time</span>
+          <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Payroll over time</span>
           <chart-mode-toggle v-model="trendMode"/>
         </div>
         <chart-wrapper v-if="payrollTrend" type="line" :data="payrollTrend.data" :options="payrollTrend.options" height="160px" class="mt-2"
@@ -202,8 +223,9 @@ export default {
     </div>
     <div class="bg-white rounded-xl border border-gray-200">
       <div class="p-4 border-b border-gray-200 flex flex-wrap items-center gap-3">
-        <select v-model="deptFilter" class="text-sm border border-gray-200 rounded-lg px-3 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
-          <option value="">All Departments</option>
+        <search-input v-model="search" placeholder="Search employees..." input-class="py-1.5" class="flex-1 min-w-[12rem] max-w-sm"/>
+        <select v-model="deptFilter" aria-label="Department" class="text-sm border border-gray-200 rounded-lg px-3 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
+          <option value="">All departments</option>
           <option v-for="d in departments" :key="d" :value="d">{{ d }}</option>
         </select>
         <button v-if="hiddenCount || showAll" @click="showAll = !showAll" class="text-sm text-indigo-600 hover:text-indigo-800"
@@ -215,16 +237,14 @@ export default {
       <div class="overflow-x-auto">
         <table class="w-full text-sm">
           <thead><tr class="bg-gray-50 border-b border-gray-200">
-            <th v-for="col in [{key:'name',label:'Name'},{key:'role',label:'Role'},{key:'department',label:'Dept'},{key:'salary_monthly',label:'Gross Salary'},{key:'tax_pct',label:'Tax %'},{key:'total_cost',label:'Total Cost'},{key:'start_date',label:'Start'},{key:'end_date',label:'End'}]"
-              :key="col.key" @click="toggleSort(col.key)" :class="col.key === 'name' ? 'sticky-col bg-gray-50' : ''" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider cursor-pointer hover:text-gray-700 select-none whitespace-nowrap">
-              {{ col.label }}<span v-if="sortCol===col.key" class="ml-1">{{ sortAsc ? '\\u25B2' : '\\u25BC' }}</span>
-            </th>
-            <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider whitespace-nowrap" title="From imported bank statements">Last Paid</th>
+            <sort-th v-for="col in [{key:'name',label:'Name'},{key:'role',label:'Role'},{key:'department',label:'Dept'},{key:'salary_monthly',label:'Gross salary',amount:true},{key:'tax_pct',label:'Tax %'},{key:'total_cost',label:'Total cost',amount:true},{key:'start_date',label:'Start'},{key:'end_date',label:'End'}]"
+              :key="col.key" :sort="sort" :col="col.key" :amount="!!col.amount" :class="col.key === 'name' ? 'sticky-col bg-gray-50' : ''" class="px-4 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider whitespace-nowrap">{{ col.label }}</sort-th>
+            <sort-th :sort="sort" col="last_paid" class="px-4 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider whitespace-nowrap" title="From imported bank statements">Last paid</sort-th>
             <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
           </tr></thead>
           <tbody class="divide-y divide-gray-100">
-            <tr v-for="emp in filteredEmployees" :key="emp.id||emp._scenarioEmployeeId" class="hover:bg-gray-50 transition-colors">
-              <td class="sticky-col px-4 py-3 font-medium text-gray-900"><inline-edit :value="emp.name" @save="v => saveField(emp, 'name', v)"/></td>
+            <tr v-for="emp in filteredEmployees" :key="emp.id||emp._scenarioEmployeeId" class="group hover:bg-gray-50 transition-colors cursor-pointer" @click="openEdit(emp)">
+              <td class="sticky-col px-4 py-3 font-medium text-gray-900"><button type="button" @click.stop="openEdit(emp)" :aria-label="'Edit ' + emp.name" class="inline-flex items-center text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded">{{ emp.name }}<edit-hint/></button></td>
               <td class="px-4 py-3 text-gray-600"><inline-edit :value="emp.role" placeholder="Add role" @save="v => saveField(emp, 'role', v)"/></td>
               <td class="px-4 py-3 text-gray-600"><inline-edit :value="emp.department" :options="deptOptions" placeholder="None" @save="v => saveField(emp, 'department', v)"/></td>
               <td class="px-4 py-3 text-gray-900">{{ formatCents(emp.salary_monthly) }}</td>
@@ -237,30 +257,36 @@ export default {
                   <span :class="paidDiffers(emp) ? 'text-amber-700 font-medium' : 'text-gray-900'" :title="paidDiffers(emp) ? 'Differs from the total cost on this page' : ''">{{ formatCents(paidFor(emp).total) }}</span>
                   <span class="text-xs text-gray-400 ml-1">{{ monthLabel(paidFor(emp).month) }}</span>
                 </template>
-                <span v-else class="text-gray-300">—</span>
+                <span v-else class="text-gray-300">-</span>
               </td>
               <td class="px-4 py-3"><div class="flex items-center gap-2">
-                <button @click="openEdit(emp)" class="text-indigo-600 hover:text-indigo-800 text-xs font-medium">Edit</button>
-                <button @click="confirmDelete=emp" class="text-red-500 hover:text-red-700 text-xs font-medium">Delete</button>
+                <button @click.stop="deleteEmployee(emp)" class="text-red-500 hover:text-red-700 text-xs font-medium">Delete</button>
               </div></td>
             </tr>
             <tr v-if="filteredEmployees.length===0"><td colspan="10" class="px-4 py-8 text-center text-gray-400">No employees</td></tr>
           </tbody>
+          <tfoot v-if="filteredEmployees.length"><tr class="bg-gray-50 border-t border-gray-200 font-semibold text-gray-900">
+            <td class="sticky-col bg-gray-50 px-4 py-3">Total</td>
+            <td class="px-4 py-3" colspan="2"></td>
+            <td class="px-4 py-3">{{ formatCents(shownSalary) }}</td>
+            <td class="px-4 py-3"></td>
+            <td class="px-4 py-3">{{ formatCents(shownCost) }}</td>
+            <td class="px-4 py-3" colspan="4"></td>
+          </tr></tfoot>
         </table>
       </div>
     </div>
   </template>
+  <app-modal v-if="newDept" title="New department" size="sm" @close="newDept = null">
+    <label for="new-dept" class="block text-sm font-medium text-gray-700 mb-1">Name</label>
+    <input id="new-dept" v-model="newDept.name" @keydown.enter.prevent="addDepartment" type="text" placeholder="e.g. Customer success"
+      class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
+    <template #footer>
+      <button @click="newDept = null" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
+      <button @click="addDepartment" :disabled="!newDept.name.trim()" class="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">Add department</button>
+    </template>
+  </app-modal>
   <employee-modal v-if="showModal" :employee="editingEmployee" :scenario-id="scenarioId" :scenario-is-base="scenarioIsBase"
     :departments="departments" @saved="onEmployeeSaved" @close="showModal = false"/>
-  <div v-if="confirmDelete" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-    <div class="bg-white rounded-xl p-6 max-w-sm">
-      <h3 class="text-lg font-semibold text-gray-900 mb-2">Delete Employee</h3>
-      <p class="text-sm text-gray-600 mb-6">Remove <strong>{{ confirmDelete.name }}</strong>? This cannot be undone.</p>
-      <div class="flex justify-end gap-3">
-        <button @click="confirmDelete=null" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
-        <button @click="deleteEmployee(confirmDelete)" class="px-4 py-2 text-sm text-white bg-red-600 rounded-lg hover:bg-red-700">Delete</button>
-      </div>
-    </div>
-  </div>
 </div>`,
 };

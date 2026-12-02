@@ -1,7 +1,9 @@
 import { query } from '../db.js';
 import { getBaseScenarioId } from '../schema.js';
 import { formatCents, currentMonth, monthLabel, monthLabelFull } from '../utils.js';
-import { recurrenceLabel } from '../expenses.js';
+import { recurrenceLabel, loadCategoryLookups } from '../expenses.js';
+import { useSort } from '../sort.js';
+import ExpenseModal from '../../components/ExpenseModal.js';
 import {
   loadCards, saveCard, deleteCard, replaceCard, moveExpenses, setNotByCard, parseExpiry, formatExpiry, expiryStatus,
   isActiveExpense, suggestedCard, categoryMismatch,
@@ -22,15 +24,20 @@ const FACES = [
 // Cards: which card pays each expense, the categories each card is for, expenses not on a card yet, and replacing a card
 export default {
   name: 'CardsView',
+  components: { ExpenseModal },
   setup() {
     const { ref, computed, onMounted, watch, inject, nextTick } = Vue;
     const scenarioId = inject('scenarioId');
     const toast = inject('toast');
     const reloadCards = inject('reloadCards');
+    const confirm = inject('confirm');
 
     const loading = ref(true);
     const cards = ref([]);
     const categories = ref([]);
+    const subcategories = ref([]); // for the expense form
+    const editId = ref(null); // expense open in the expense form
+    const sort = useSort('cards.expenses');
     const expenses = ref([]);
     const view = ref('unassigned'); // 'unassigned' | 'excluded' | a card id
     const activeOnly = ref(true);
@@ -57,13 +64,10 @@ export default {
 
     const load = async () => {
       try {
-        const [c, cats] = await Promise.all([
-          loadCards(),
-          query('SELECT id, name FROM expense_categories ORDER BY sort_order, name'),
-          loadExpenses(),
-        ]);
+        const [c, lookups] = await Promise.all([loadCards(), loadCategoryLookups(), loadExpenses()]);
         cards.value = c;
-        categories.value = cats;
+        categories.value = lookups.categories;
+        subcategories.value = lookups.subcategories;
         // The view's card may have been deleted (a replaced card, once empty)
         if (typeof view.value === 'number' && !c.some(x => x.id === view.value)) view.value = 'unassigned';
       } catch (e) {
@@ -119,17 +123,25 @@ export default {
     const replacing = computed(() => (current.value ? cards.value.filter(c => c.replaced_by === current.value.id) : []));
 
     // The lists shown: one, or two for a replaced card (still on it, and already on the new card)
+    const SORT_BY = {
+      name: e => (e.name || '').toLowerCase(),
+      category: e => shortCategory(e.category_name).toLowerCase(),
+      amount: e => e.cur_amount || 0,
+      recurrence: e => recurrenceLabel(e.recurrence).toLowerCase(),
+    };
+    const shown = list => sort.apply(list.filter(matchesFilters), SORT_BY);
     const sections = computed(() => {
-      if (view.value === 'unassigned') return [{ key: 'u', rows: unassignedAll.value.filter(matchesFilters) }];
-      if (view.value === 'excluded') return [{ key: 'x', rows: excludedAll.value.filter(matchesFilters) }];
+      if (view.value === 'unassigned') return [{ key: 'u', rows: shown(unassignedAll.value) }];
+      if (view.value === 'excluded') return [{ key: 'x', rows: shown(excludedAll.value) }];
       if (!current.value) return [];
-      const rows = onCard(current.value.id).filter(matchesFilters);
+      const rows = shown(onCard(current.value.id));
       if (!replacement.value) return [{ key: 'c', rows }];
       return [
         { key: 'old', title: `Still on ${current.value.name}`, rows },
-        { key: 'new', title: `Moved to ${replacement.value.name}`, rows: onCard(replacement.value.id).filter(matchesFilters), readonly: true },
+        { key: 'new', title: `Moved to ${replacement.value.name}`, rows: shown(onCard(replacement.value.id)), readonly: true },
       ];
     });
+    const totalOf = rows => rows.reduce((s, e) => s + (e.cur_amount || 0), 0);
     const selectableRows = computed(() => sections.value.filter(s => !s.readonly).flatMap(s => s.rows));
 
     // --- Selection ---
@@ -226,8 +238,12 @@ export default {
 
     const remove = async c => {
       const n = onCard(c.id).length;
-      const msg = n ? `Delete ${c.name}? Its ${n === 1 ? 'expense' : n + ' expenses'} will have no card.` : `Delete ${c.name}?`;
-      if (!confirm(msg)) return;
+      const ok = await confirm({
+        title: `Delete ${c.name}?`,
+        message: n ? `Its ${n === 1 ? 'expense' : n + ' expenses'} will have no card.` : 'No expense is on this card.',
+        confirmLabel: 'Delete card',
+      });
+      if (!ok) return;
       try {
         await deleteCard(c.id);
         view.value = 'unassigned';
@@ -240,7 +256,7 @@ export default {
 
     return {
       loading, cards, categories, view, activeOnly, search, selected, bulkTarget, usable, current, replacement, replacing,
-      sections, counts, unassigned, form, saving, INPUT,
+      sections, counts, unassigned, form, saving, INPUT, sort, totalOf, editId, subcategories, reload, load,
       cardById, categoryName, shortCategory, faceOf, statusOf, countOn, monthlyOn, onCard, toggle, allSelected, toggleAll,
       move, onRowMove, moveAllToReplacement, targetsFor, suggestionFor, mismatch, mismatchText, endedLabel, isActiveExpense,
       openAdd, openEdit, openReplace, toggleCategory, saveForm, remove,
@@ -376,20 +392,22 @@ export default {
                 <th class="w-10 px-4 py-2.5">
                   <input v-if="!s.readonly" type="checkbox" :checked="allSelected" @change="toggleAll" aria-label="Select all" class="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"/>
                 </th>
-                <th class="px-4 py-2.5">Expense</th>
-                <th class="px-4 py-2.5">Category</th>
-                <th class="px-4 py-2.5 text-right">Monthly</th>
-                <th class="px-4 py-2.5">Recurrence</th>
+                <sort-th :sort="sort" col="name" class="px-4 py-2.5">Expense</sort-th>
+                <sort-th :sort="sort" col="category" class="px-4 py-2.5">Category</sort-th>
+                <sort-th :sort="sort" col="amount" align="right" amount class="px-4 py-2.5">Monthly</sort-th>
+                <sort-th :sort="sort" col="recurrence" class="px-4 py-2.5">Recurrence</sort-th>
                 <th v-if="!s.readonly" class="px-4 py-2.5 text-right">Card</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-100">
-              <tr v-for="row in s.rows" :key="row.id" :class="selected.has(row.id) ? 'bg-indigo-50/50' : 'hover:bg-gray-50'">
-                <td class="px-4 py-2.5">
+              <tr v-for="row in s.rows" :key="row.id" @click="editId = row.id"
+                :class="['group cursor-pointer', selected.has(row.id) ? 'bg-indigo-50/50' : 'hover:bg-gray-50']">
+                <td class="px-4 py-2.5" @click.stop>
                   <input v-if="!s.readonly" type="checkbox" :checked="selected.has(row.id)" @change="toggle(row.id)" :aria-label="'Select ' + row.name" class="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"/>
                 </td>
                 <td class="px-4 py-2.5">
-                  <div class="text-gray-900">{{ row.name }}</div>
+                  <button type="button" @click.stop="editId = row.id" :aria-label="'Edit ' + row.name"
+                    class="inline-flex items-center text-left text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded">{{ row.name }}<edit-hint/></button>
                   <div v-if="row.company || endedLabel(row)" class="text-xs text-gray-400">{{ [row.company, endedLabel(row)].filter(Boolean).join(' · ') }}</div>
                 </td>
                 <td class="px-4 py-2.5 text-gray-600">
@@ -402,7 +420,7 @@ export default {
                 </td>
                 <td class="px-4 py-2.5 text-right tabular-nums text-gray-900">{{ formatCents(row.cur_amount) }}</td>
                 <td class="px-4 py-2.5 text-gray-500">{{ recurrenceLabel(row.recurrence) }}</td>
-                <td v-if="!s.readonly" class="px-4 py-2.5">
+                <td v-if="!s.readonly" class="px-4 py-2.5 cursor-default" @click.stop>
                   <div class="flex items-center justify-end gap-2">
                     <button v-if="view === 'unassigned' && suggestionFor(row)" @click="move([row.id], suggestionFor(row).id)"
                       class="px-2.5 py-1 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 whitespace-nowrap"
@@ -422,6 +440,14 @@ export default {
                 </td>
               </tr>
             </tbody>
+            <tfoot>
+              <tr class="border-t-2 border-gray-200 bg-gray-50">
+                <td></td>
+                <td colspan="2" class="px-4 py-2.5 font-semibold text-gray-900">Total <span class="font-normal text-gray-500">({{ s.rows.length }} {{ s.rows.length === 1 ? 'expense' : 'expenses' }} shown)</span></td>
+                <td class="px-4 py-2.5 text-right font-semibold tabular-nums text-gray-900">{{ formatCents(totalOf(s.rows)) }}</td>
+                <td :colspan="s.readonly ? 1 : 2"></td>
+              </tr>
+            </tfoot>
           </table>
         </div>
         <p v-else class="px-5 py-8 text-sm text-gray-400 text-center">
@@ -435,12 +461,9 @@ export default {
   </template>
 
   <!-- Add, edit or replace a card -->
-  <div v-if="form" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50" @keydown.esc="form = null">
-    <div class="bg-white rounded-xl p-6 w-full max-w-md mx-4 max-h-[90vh] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="card-title">
-      <h3 id="card-title" class="text-lg font-semibold text-gray-900">
-        {{ form.mode === 'add' ? 'Add card' : form.mode === 'edit' ? 'Edit card' : 'Replace ' + form.oldName }}
-      </h3>
-      <p v-if="form.mode === 'replace'" class="text-sm text-gray-500 mt-1">Enter the new card. Its expenses stay on the old card until you move them; the old card is deleted once none is left.</p>
+  <app-modal v-if="form" :title="form.mode === 'add' ? 'Add card' : form.mode === 'edit' ? 'Edit card' : 'Replace ' + form.oldName"
+    :dismissable="!saving" @close="form = null">
+      <p v-if="form.mode === 'replace'" class="text-sm text-gray-500 -mt-2">Enter the new card. Its expenses stay on the old card until you move them; the old card is deleted once none is left.</p>
       <div class="space-y-3 mt-4">
         <div>
           <label for="card-name" class="block text-sm font-medium text-gray-700 mb-1">Name</label>
@@ -467,14 +490,17 @@ export default {
           </div>
         </fieldset>
       </div>
-      <div class="flex justify-end gap-3 mt-5">
+      <template #footer>
         <button @click="form = null" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
         <button @click="saveForm" :disabled="saving" class="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">
           {{ saving ? 'Saving...' : form.mode === 'replace' ? 'Add new card' : 'Save' }}
         </button>
-      </div>
-    </div>
-  </div>
+      </template>
+  </app-modal>
+
+  <!-- An expense, opened from its name -->
+  <expense-modal v-if="editId" :item-id="editId" :categories="categories" :subcategories="subcategories"
+    @close="editId = null" @saved="reload" @lookups-changed="load"/>
 </div>
   `,
 };

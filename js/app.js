@@ -16,6 +16,9 @@ import ChartWrapper from '../components/ChartWrapper.js';
 import ChartFrame from '../components/ChartFrame.js';
 import ChartModeToggle from '../components/ChartModeToggle.js';
 import SearchInput from '../components/SearchInput.js';
+import SortTh from '../components/SortTh.js';
+import AppModal from '../components/AppModal.js';
+import EditHint from '../components/EditHint.js';
 import FormulaInput from '../components/FormulaInput.js';
 
 import LoginView from './views/Login.js';
@@ -138,6 +141,19 @@ const app = Vue.createApp({
     const cardReminder = computed(() => expiryReminder(cards.value));
     const cardAlerts = computed(() => cardsNeedingReplacement(cards.value).length);
 
+    // Asking before a delete or another change that can't be undone: const ok = await confirm({ title, message,
+    // confirmLabel, danger }). Resolves true when confirmed, false when cancelled (also by Escape or a click outside).
+    const confirmState = ref(null);
+    const confirmDialog = (opts = {}) => new Promise(resolve => {
+      if (confirmState.value) confirmState.value.resolve(false);
+      confirmState.value = { title: 'Are you sure?', message: '', confirmLabel: 'Delete', danger: true, ...opts, resolve };
+    });
+    const answerConfirm = (ok) => {
+      const s = confirmState.value;
+      confirmState.value = null;
+      if (s) s.resolve(ok);
+    };
+
     const toast = (message, type = 'success') => {
       const id = ++toastCounter;
       toasts.value.push({ id, message, type });
@@ -176,6 +192,7 @@ const app = Vue.createApp({
     provide('loadSettings', loadSettings);
     provide('mrrVersion', mrrVersion);
     provide('reloadCards', reloadCards);
+    provide('confirm', confirmDialog);
 
     const loadAppData = async () => {
       try {
@@ -230,7 +247,7 @@ const app = Vue.createApp({
     return {
       sidebarCollapsed, isMobile, mobileNavOpen, scenarioId, scenarios, settings,
       dateRange, rangeIsCustom, setRange, resetRange, isLoggedIn, companyName, closeReminder, toasts, toast,
-      cardReminder, cardAlerts,
+      cardReminder, cardAlerts, confirmState, answerConfirm,
     };
   },
 });
@@ -244,6 +261,9 @@ app.component('chart-wrapper', ChartWrapper);
 app.component('chart-frame', ChartFrame);
 app.component('chart-mode-toggle', ChartModeToggle);
 app.component('search-input', SearchInput);
+app.component('sort-th', SortTh);
+app.component('app-modal', AppModal);
+app.component('edit-hint', EditHint);
 app.component('formula-input', FormulaInput);
 app.component('assistant-panel', AssistantPanel);
 app.component('inline-edit', InlineEdit);

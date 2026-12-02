@@ -44,10 +44,10 @@ export default {
             <i data-lucide="bar-chart-3" class="w-7 h-7"></i>
           </div>
           <h1 class="text-2xl font-bold text-gray-900">Vintana</h1>
-          <p class="text-sm text-gray-500 mt-1">Financial Planning</p>
+          <p class="text-sm text-gray-500 mt-1">Financial planning</p>
         </div>
         <form @submit.prevent="connect" method="post" autocomplete="on" class="bg-white rounded-2xl border border-gray-200 p-8 shadow-sm">
-          <h2 class="text-lg font-semibold text-gray-900 mb-6">Connect to Database</h2>
+          <h2 class="text-lg font-semibold text-gray-900 mb-6">Connect to database</h2>
           <div class="space-y-4">
             <div>
               <label for="db-url" class="block text-sm font-medium text-gray-700 mb-1">Database URL</label>
@@ -66,7 +66,7 @@ export default {
               />
             </div>
             <div>
-              <label for="db-token" class="block text-sm font-medium text-gray-700 mb-1">Access Token</label>
+              <label for="db-token" class="block text-sm font-medium text-gray-700 mb-1">Access token</label>
               <input
                 id="db-token"
                 v-model="dbToken"

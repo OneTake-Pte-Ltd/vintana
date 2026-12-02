@@ -12,6 +12,7 @@ import { PLATFORMS, PLATFORM_LABELS, localToday, daysInMonth } from '../payouts.
 
 const CHART_MONTHS = 12;
 const PLATFORM_COLORS = { paddle: '#6366f1', hotmart: '#f59e0b', airwallex: '#10b981' };
+import { useSort } from '../sort.js';
 import ExpenseModal from '../../components/ExpenseModal.js';
 
 // Cash Calendar: what leaves the bank (expenses, payroll) and what comes in (settlements from Paddle, Hotmart and
@@ -158,8 +159,7 @@ export default {
     const signed = c => (isIn(c) ? c.amount : -c.amount);
 
     // --- Sorting: by date (grouped by month) by default, any column on click ---
-    const sortCol = ref('date');
-    const sortAsc = ref(true);
+    const sort = useSort('calendar.charges', { col: 'date', asc: true });
     const subName = c => (c.kind === 'expense' && subcategories.value.find(s => s.id === c.subcategory_id)?.name) || '';
     const sortValue = {
       date: c => c.date.getTime(),
@@ -169,24 +169,11 @@ export default {
       recurrence: c => (isIn(c) ? 6 : { weekly: 0, threshold: 0.5, monthly: 1, quarterly: 2, annual: 3, one_time: 4, payroll: 5 }[c.recurrence] || 9),
       amount: c => signed(c),
     };
-    const toggleSort = col => {
-      if (sortCol.value === col) sortAsc.value = !sortAsc.value;
-      else { sortCol.value = col; sortAsc.value = col !== 'amount'; }
-    };
-    const charges = computed(() => {
-      const get = sortValue[sortCol.value];
-      const dir = sortAsc.value ? 1 : -1;
-      return [...allCharges.value].sort((a, b) => {
-        const va = get(a), vb = get(b);
-        if (va === '' && vb !== '') return 1;
-        if (vb === '' && va !== '') return -1;
-        const cmp = typeof va === 'number' ? va - vb : String(va).localeCompare(String(vb));
-        return cmp * dir || a.date - b.date || b.amount - a.amount;
-      });
-    });
+    // Ties stay in date order, the larger amount first
+    const charges = computed(() => sort.apply([...allCharges.value].sort((a, b) => a.date - b.date || b.amount - a.amount), sortValue));
     // Month groups only make sense when the list is in date order
     const groups = computed(() => {
-      if (sortCol.value !== 'date') return [{ month: null, charges: charges.value }];
+      if (sort.col && sort.col !== 'date') return [{ month: null, charges: charges.value }];
       const out = [];
       for (const c of charges.value) {
         let g = out[out.length - 1];
@@ -223,6 +210,15 @@ export default {
       }
     };
     const money = (cents, cur) => formatCents(cents, cur);
+    const salesSort = useSort('calendar.sales', { col: null, asc: true });
+    const salesShown = computed(() => salesSort.apply(detail.value?.rows || [], {
+      date: r => r.date || '',
+      id: r => String(r.id ?? '').toLowerCase(),
+      paid: r => r.sale_amount,
+      fee: r => r.fee,
+      net: r => r.net,
+    }));
+    const detailTitle = computed(() => (detail.value ? `${detail.value.line.name}, ${fmtDate(detail.value.line.date)}` : ''));
     const detailTotals = computed(() => {
       const rows = detail.value?.rows || [];
       return { fee: rows.reduce((s, r) => s + r.fee, 0), net: rows.reduce((s, r) => s + r.net, 0) };
@@ -264,13 +260,13 @@ export default {
       { key: 'category', label: 'Category' },
       { key: 'subcategory', label: 'Sub-category' },
       { key: 'recurrence', label: 'Recurrence' },
-      { key: 'amount', label: 'Amount', right: true },
+      { key: 'amount', label: 'Amount', right: true, amount: true },
     ];
 
     return {
       chartRef, chartTotal, CHART_MONTHS, WINDOWS, win, days, windowLabel, periodLabel, includePayroll, includePayouts, payoutsSynced, loading, charges, groups, total, totalIn, net,
       payrollTotal, nextCharge, nextPayout, undated, isIn, payoutTitle, shortDay, detail, detailTotals, money,
-      columns, sortCol, sortAsc, toggleSort, modalItemId, categories, subcategories, catOptions, subOptionsFor, subName,
+      columns, sort, salesSort, salesShown, detailTitle, modalItemId, categories, subcategories, catOptions, subOptionsFor, subName,
       open, saveField, load, RECURRENCE_OPTIONS, formatCents, monthLabelFull, fmtDate, daysAway, kindLabel, recurrenceLabel,
     };
   },
@@ -343,15 +339,8 @@ export default {
           <table class="w-full text-sm">
             <thead>
               <tr class="bg-gray-50 border-b border-gray-200">
-                <th v-for="col in columns" :key="col.key"
-                  :aria-sort="sortCol === col.key ? (sortAsc ? 'ascending' : 'descending') : 'none'"
-                  :class="['px-4 py-3 text-xs font-medium uppercase', col.right ? 'text-right' : 'text-left', col === columns[0] ? 'sticky-col bg-gray-50' : '']">
-                  <button @click="toggleSort(col.key)" class="inline-flex items-center gap-1 uppercase select-none hover:text-gray-700"
-                    :class="sortCol === col.key ? 'text-gray-900' : 'text-gray-500'">
-                    {{ col.label }}<span class="w-3 text-[10px]">{{ sortCol === col.key ? (sortAsc ? '\\u25B2' : '\\u25BC') : '' }}</span>
-                  </button>
-                </th>
-                <th class="px-4 py-3"><span class="sr-only">Open</span></th>
+                <sort-th v-for="col in columns" :key="col.key" :sort="sort" :col="col.key" :align="col.right ? 'right' : 'left'" :amount="!!col.amount"
+                  :class="['px-4 py-3 text-xs font-medium uppercase text-gray-500', col === columns[0] ? 'sticky-col bg-gray-50' : '']">{{ col.label }}</sort-th>
               </tr>
             </thead>
             <tbody>
@@ -361,9 +350,8 @@ export default {
                   <td class="px-4 py-2 text-right text-xs font-semibold text-gray-700 tabular-nums whitespace-nowrap">
                     <span v-if="g.in" class="text-emerald-700">+{{ formatCents(g.in) }}</span><span v-if="g.in && g.out" class="text-gray-300"> · </span><span v-if="g.out">{{ formatCents(g.out) }}</span>
                   </td>
-                  <td></td>
                 </tr>
-                <tr v-for="c in g.charges" :key="c.key" @click="open(c)" :class="['border-b border-gray-100 cursor-pointer', isIn(c) ? 'bg-emerald-50/40 hover:bg-emerald-50' : 'hover:bg-gray-50']">
+                <tr v-for="c in g.charges" :key="c.key" @click="open(c)" :class="['group border-b border-gray-100 cursor-pointer', isIn(c) ? 'bg-emerald-50/40 hover:bg-emerald-50' : 'hover:bg-gray-50']">
                   <td class="sticky-col px-4 py-3 whitespace-nowrap">
                     <div class="text-gray-900">{{ fmtDate(c.date) }}</div>
                     <div class="text-xs text-gray-400">{{ daysAway(c.date) }}</div>
@@ -372,10 +360,9 @@ export default {
                   </td>
                   <td class="px-4 py-3 min-w-[10rem] md:min-w-[15rem]">
                     <div class="flex items-center gap-2 flex-wrap">
-                      <inline-edit v-if="c.kind === 'expense'" :value="c.name" @save="v => saveField(c, 'name', v)">
-                        <span class="font-medium text-gray-900" :title="c.charge_label ? 'Charge label: ' + c.charge_label : ''">{{ c.name }}</span>
-                      </inline-edit>
-                      <span v-else class="font-medium text-gray-900" :title="c.charge_label || ''">{{ c.name }}</span>
+                      <button type="button" @click.stop="open(c)" :aria-label="(isIn(c) ? 'Show the sales of ' : 'Edit ') + c.name"
+                        class="inline-flex items-center font-medium text-left text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded"
+                        :title="c.kind === 'expense' && c.charge_label ? 'Charge label: ' + c.charge_label : (c.charge_label || '')">{{ c.name }}<edit-hint v-if="!isIn(c)"/></button>
                       <span v-if="c.company && !isIn(c)" :class="['inline-flex items-center px-2 py-0.5 rounded-full text-xs whitespace-nowrap', c.kind === 'payroll' ? 'bg-indigo-50 text-indigo-700' : 'bg-gray-100 text-gray-600']">{{ c.company }}</span>
                       <span v-if="isIn(c) && c.projectedShare > 0.001" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs whitespace-nowrap bg-emerald-100 text-emerald-800" :title="payoutTitle(c)">{{ c.projectedShare > 0.999 ? 'Projected' : 'Partly projected' }}</span>
                     </div>
@@ -399,30 +386,24 @@ export default {
                   </td>
                   <td v-if="isIn(c)" class="px-4 py-3 text-right text-emerald-700 font-medium tabular-nums whitespace-nowrap" :title="payoutTitle(c)">+{{ formatCents(c.amount) }}</td>
                   <td v-else class="px-4 py-3 text-right text-gray-900 tabular-nums whitespace-nowrap">{{ formatCents(c.amount) }}</td>
-                  <td class="px-2 py-3 text-right">
-                    <button @click.stop="open(c)" class="text-indigo-600 hover:text-indigo-800 text-xs whitespace-nowrap">{{ isIn(c) ? 'Sales' : c.kind === 'payroll' ? 'Open in Payroll' : 'Open' }}</button>
-                  </td>
                 </tr>
               </template>
               <tr v-if="!charges.length">
-                <td colspan="7" class="px-4 py-8 text-center text-gray-400">Nothing in the {{ periodLabel }}</td>
+                <td colspan="6" class="px-4 py-8 text-center text-gray-400">Nothing in the {{ periodLabel }}</td>
               </tr>
             </tbody>
             <tfoot v-if="charges.length">
               <tr v-if="totalIn" class="border-t border-gray-200 text-gray-500">
                 <td colspan="5" class="px-4 pt-3">Money in</td>
                 <td class="px-4 pt-3 text-right text-emerald-700 tabular-nums">+{{ formatCents(totalIn) }}</td>
-                <td></td>
               </tr>
               <tr :class="totalIn ? 'text-gray-500' : 'border-t border-gray-200 text-gray-500'">
                 <td colspan="5" class="px-4 pt-1">Money out</td>
                 <td class="px-4 pt-1 text-right tabular-nums">{{ formatCents(total) }}</td>
-                <td></td>
               </tr>
               <tr class="border-t-2 border-gray-300 bg-gray-50">
                 <td colspan="5" class="px-4 py-3 font-semibold text-gray-900">Net</td>
                 <td :class="['px-4 py-3 text-right font-bold tabular-nums', net >= 0 ? 'text-emerald-700' : 'text-red-700']">{{ net >= 0 ? '+' : '' }}{{ formatCents(net) }}</td>
-                <td></td>
               </tr>
             </tfoot>
           </table>
@@ -438,25 +419,23 @@ export default {
       </template>
 
       <!-- The sales behind a settlement -->
-      <div v-if="detail" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 md:p-4" @click.self="detail = null" @keydown.esc="detail = null">
-        <div class="bg-white rounded-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-4 md:p-6" role="dialog" aria-modal="true" aria-labelledby="settlement-title">
-          <h3 id="settlement-title" class="text-lg font-semibold text-gray-900">{{ detail.line.name }}, {{ fmtDate(detail.line.date) }}</h3>
-          <p class="text-sm text-gray-500 mt-1 mb-4">Sales charged {{ shortDay(detail.line.from) }} to {{ shortDay(detail.line.to) }}, as downloaded from {{ detail.line.company }}. Search an id in {{ detail.line.company }} to compare a sale with its statement.</p>
+      <app-modal v-if="detail" :title="detailTitle" size="2xl" @close="detail = null">
+          <p class="text-sm text-gray-500 -mt-3 mb-4">Sales charged {{ shortDay(detail.line.from) }} to {{ shortDay(detail.line.to) }}, as downloaded from {{ detail.line.company }}. Search an id in {{ detail.line.company }} to compare a sale with its statement.</p>
           <div v-if="detail.loading" class="py-8 text-center text-gray-400">Loading...</div>
           <template v-else>
             <div class="overflow-x-auto border border-gray-200 rounded-lg">
               <table class="w-full text-sm">
                 <thead>
                   <tr class="bg-gray-50 text-left text-xs text-gray-500 uppercase">
-                    <th class="px-3 py-2 font-medium">Date</th>
-                    <th class="px-3 py-2 font-medium">{{ detail.line.company }} id</th>
-                    <th class="px-3 py-2 font-medium text-right">Customer paid <span class="normal-case font-normal">(excl. VAT)</span></th>
-                    <th class="px-3 py-2 font-medium text-right">Fee</th>
-                    <th class="px-3 py-2 font-medium text-right">You receive</th>
+                    <sort-th :sort="salesSort" col="date" class="px-3 py-2 font-medium">Date</sort-th>
+                    <sort-th :sort="salesSort" col="id" class="px-3 py-2 font-medium">{{ detail.line.company }} id</sort-th>
+                    <sort-th :sort="salesSort" col="paid" align="right" amount class="px-3 py-2 font-medium">Customer paid <span class="normal-case font-normal">(excl. VAT)</span></sort-th>
+                    <sort-th :sort="salesSort" col="fee" align="right" amount class="px-3 py-2 font-medium">Fee</sort-th>
+                    <sort-th :sort="salesSort" col="net" align="right" amount class="px-3 py-2 font-medium">You receive</sort-th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100">
-                  <tr v-for="r in detail.rows" :key="r.id">
+                  <tr v-for="r in salesShown" :key="r.id">
                     <td class="px-3 py-1.5 whitespace-nowrap text-gray-700">{{ shortDay(r.date) }}</td>
                     <td class="px-3 py-1.5 font-mono text-xs text-gray-600 select-all">{{ r.id }}</td>
                     <td class="px-3 py-1.5 text-right tabular-nums">{{ money(r.sale_amount, r.sale_currency) }}</td>
@@ -489,11 +468,10 @@ export default {
               <li class="text-gray-700">Expected: {{ formatCents(detail.line.gross) }} minus {{ formatCents(detail.line.fees) }} fees = <strong>{{ formatCents(detail.line.amount) }}</strong>.</li>
             </ul>
           </template>
-          <div class="flex justify-end mt-5">
+          <template #footer>
             <button @click="detail = null" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Close</button>
-          </div>
-        </div>
-      </div>
+          </template>
+      </app-modal>
 
       <expense-modal v-if="modalItemId !== null" :item-id="modalItemId" :categories="categories" :subcategories="subcategories"
         @close="modalItemId = null" @saved="load" @lookups-changed="load"/>

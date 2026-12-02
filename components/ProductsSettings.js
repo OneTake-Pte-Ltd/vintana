@@ -5,6 +5,7 @@ import { CURRENCIES, formatCents } from '../js/utils.js';
 import { getSettings, updateSettings } from '../js/schema.js';
 import { syncProfitwell, loadProducts, lastActualMonth, UNASSIGNED_LINE } from '../js/profitwell.js';
 import { recomputeComputedExpenses } from '../js/budget.js';
+import { useSort } from '../js/sort.js';
 
 export default {
   name: 'ProductsSettings',
@@ -12,6 +13,7 @@ export default {
   setup(props, { emit }) {
     const { ref, computed, onMounted, inject } = Vue;
     const toast = inject('toast');
+    const confirm = inject('confirm');
     const reloadAppSettings = inject('loadSettings');
     const mrrVersion = inject('mrrVersion', ref(0));
 
@@ -75,7 +77,16 @@ export default {
       newFamily.value = '';
     });
     const renameFamily = (f, name) => name?.trim() && run(() => execute('UPDATE product_families SET name = ? WHERE id = ?', [name.trim(), f.id]));
-    const deleteFamily = f => run(() => batch([
+    const deleteFamily = async f => {
+      const n = lines.value.filter(l => l.family_id === f.id).length;
+      const ok = await confirm({
+        title: 'Delete family',
+        message: `Delete the family ${f.name}?` + (n ? ` Its ${n} product line${n > 1 ? 's' : ''} will stay, with no family.` : ''),
+        confirmLabel: 'Delete',
+      });
+      if (ok) await removeFamily(f);
+    };
+    const removeFamily = f => run(() => batch([
       { sql: 'UPDATE product_lines SET family_id = NULL WHERE family_id = ?', args: [f.id] },
       { sql: 'DELETE FROM product_families WHERE id = ?', args: [f.id] },
     ]));
@@ -89,7 +100,17 @@ export default {
     });
     const renameLine = (l, name) => name?.trim() && run(() => execute('UPDATE product_lines SET name = ? WHERE id = ?', [name.trim(), l.id]));
     const setLineFamily = (l, familyId) => run(() => execute('UPDATE product_lines SET family_id = ? WHERE id = ?', [familyId || null, l.id]));
-    const deleteLine = l => run(() => batch([
+    const deleteLine = async l => {
+      const n = plansOf(l.id).length;
+      const ok = await confirm({
+        title: 'Delete product line',
+        message: `Delete the product line ${l.name}?` + (n ? ` Its ${n} plan${n > 1 ? 's' : ''} will become ${UNASSIGNED_LINE.name}.` : '')
+          + ' Its planned growth rates on the Revenue page will be lost.',
+        confirmLabel: 'Delete',
+      });
+      if (ok) await removeLine(l);
+    };
+    const removeLine = l => run(() => batch([
       { sql: 'UPDATE pw_plans SET line_id = NULL WHERE line_id = ?', args: [l.id] },
       { sql: 'DELETE FROM line_growth WHERE line_id = ?', args: [l.id] },
       { sql: 'DELETE FROM product_lines WHERE id = ?', args: [l.id] },
@@ -111,8 +132,20 @@ export default {
       await setPlanLine(selected.value, bulkLine.value);
       selected.value = [];
     };
-    const allSelected = computed(() => plans.value.length > 0 && selected.value.length === plans.value.length);
-    const toggleAll = () => { selected.value = allSelected.value ? [] : plans.value.map(p => p.plan_id); };
+    // Plans table: search (plan or product line) and sort; "select all" ticks the plans shown
+    const planSearch = ref('');
+    const planSort = useSort('settings.plans', { col: 'plan', asc: true });
+    const shownPlans = computed(() => {
+      const q = planSearch.value.trim().toLowerCase();
+      const list = q ? plans.value.filter(p => String(p.plan_id).toLowerCase().includes(q) || lineName(p.line_id).toLowerCase().includes(q)) : plans.value;
+      return planSort.apply(list, { plan: p => p.plan_id, mrr: p => lastMrr.value[p.plan_id] || null, line: p => lineName(p.line_id) });
+    });
+    const shownMrr = computed(() => shownPlans.value.reduce((s, p) => s + (lastMrr.value[p.plan_id] || 0), 0));
+    const allSelected = computed(() => shownPlans.value.length > 0 && shownPlans.value.every(p => selected.value.includes(p.plan_id)));
+    const toggleAll = () => {
+      const ids = shownPlans.value.map(p => p.plan_id);
+      selected.value = allSelected.value ? selected.value.filter(id => !ids.includes(id)) : [...new Set([...selected.value, ...ids])];
+    };
 
     const familyOptions = computed(() => [{ value: null, label: 'No family' }, ...families.value.map(f => ({ value: f.id, label: f.name }))]);
     const lineOptions = computed(() => [{ value: '', label: UNASSIGNED_LINE.name }, ...lines.value.map(l => ({ value: l.id, label: l.name }))]);
@@ -129,7 +162,7 @@ export default {
       CURRENCIES, families, lines, plans, lastMrr, settings, syncing, selected, bulkLine, newFamily, newLine,
       lastSync, syncNow, setPwCurrency, addFamily, renameFamily, deleteFamily, addLine, renameLine, setLineFamily,
       deleteLine, moveLine, setPlanLine, moveSelected, allSelected, toggleAll, familyOptions, lineOptions,
-      familyName, lineName, plansOf, grouped, formatCents, lastActualMonth,
+      familyName, lineName, plansOf, grouped, formatCents, lastActualMonth, planSearch, planSort, shownPlans, shownMrr,
     };
   },
   template: `
@@ -218,25 +251,35 @@ export default {
               <option v-for="o in lineOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
             </select>
             <button type="button" @click="moveSelected" :disabled="!selected.length" class="px-3 py-1.5 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-40">Move</button>
+            <search-input v-model="planSearch" placeholder="Search plans..." input-class="py-1.5" class="ml-auto w-full sm:w-64"/>
           </div>
           <div class="overflow-x-auto border border-gray-100 rounded-lg">
             <table class="w-full text-sm">
               <thead>
                 <tr class="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
                   <th class="sticky-col px-3 py-2 w-8"><input type="checkbox" :checked="allSelected" @change="toggleAll" aria-label="Select all plans"/></th>
-                  <th class="px-3 py-2 font-medium">Plan</th>
-                  <th class="px-3 py-2 font-medium text-right whitespace-nowrap">MRR {{ lastActualMonth() }}</th>
-                  <th class="px-3 py-2 font-medium">Product line</th>
+                  <sort-th :sort="planSort" col="plan" class="px-3 py-2 font-medium">Plan</sort-th>
+                  <sort-th :sort="planSort" col="mrr" align="right" amount class="px-3 py-2 font-medium whitespace-nowrap">MRR {{ lastActualMonth() }}</sort-th>
+                  <sort-th :sort="planSort" col="line" class="px-3 py-2 font-medium">Product line</sort-th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="p in plans" :key="p.plan_id" class="border-b border-gray-50">
+                <tr v-for="p in shownPlans" :key="p.plan_id" class="border-b border-gray-50">
                   <td class="sticky-col px-3 py-1.5"><input type="checkbox" :value="p.plan_id" v-model="selected" :aria-label="'Select ' + p.plan_id"/></td>
                   <td class="px-3 py-1.5 text-gray-900 break-all">{{ p.plan_id }}</td>
                   <td class="px-3 py-1.5 text-right tabular-nums text-gray-600 whitespace-nowrap">{{ lastMrr[p.plan_id] ? formatCents(lastMrr[p.plan_id]) : '' }}</td>
                   <td class="px-3 py-1.5"><inline-edit :value="p.line_id || ''" :options="lineOptions" :display="lineName(p.line_id)" @save="v => setPlanLine([p.plan_id], v)"/></td>
                 </tr>
+                <tr v-if="!shownPlans.length"><td colspan="4" class="px-3 py-6 text-center text-gray-400">No plans match this search.</td></tr>
               </tbody>
+              <tfoot v-if="shownPlans.length">
+                <tr class="border-t border-gray-200 bg-gray-50 font-semibold text-gray-900">
+                  <td class="sticky-col bg-gray-50 px-3 py-2"></td>
+                  <td class="px-3 py-2">Total <span class="font-normal text-gray-500">({{ shownPlans.length }} plan{{ shownPlans.length === 1 ? '' : 's' }})</span></td>
+                  <td class="px-3 py-2 text-right tabular-nums whitespace-nowrap">{{ formatCents(shownMrr) }}</td>
+                  <td></td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         </template>

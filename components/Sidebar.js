@@ -13,7 +13,7 @@ const ITEMS = [
     { label: 'Expenses', path: '/expenses' },
     { label: 'Payroll', path: '/payroll' },
   ] },
-  { icon: 'file-spreadsheet', label: 'P&L', path: '/pnl' },
+  { icon: 'file-spreadsheet', label: 'Profit & Loss', path: '/pnl' },
   { icon: 'piggy-bank', label: 'Funding', path: '/funding' },
   { key: 'bank', icon: 'landmark', label: 'Bank', children: [
     { label: 'Bank Statements', path: '/statements' },
