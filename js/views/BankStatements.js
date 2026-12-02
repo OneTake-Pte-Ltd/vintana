@@ -754,7 +754,7 @@ export default {
               <tr class="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
                 <sort-th :sort="lineSort" col="date" class="sticky-col px-3 py-2 font-medium">Date</sort-th>
                 <sort-th :sort="lineSort" col="description" class="px-3 py-2 font-medium">Bank line</sort-th>
-                <sort-th :sort="lineSort" col="amount" align="right" class="px-3 py-2 font-medium">Amount</sort-th>
+                <sort-th :sort="lineSort" col="amount" align="right" amount class="px-3 py-2 font-medium">Amount</sort-th>
                 <sort-th :sort="lineSort" col="kind" class="px-3 py-2 font-medium">Type</sort-th>
                 <th class="px-3 py-2 font-medium min-w-[12rem] md:min-w-[16rem]">Linked to</th>
               </tr>
@@ -894,7 +894,7 @@ export default {
                 <sort-th :sort="historySort" col="period" class="px-3 py-2 font-medium">Period</sort-th>
                 <sort-th :sort="historySort" col="file" class="px-3 py-2 font-medium">File</sort-th>
                 <sort-th :sort="historySort" col="lines" align="right" class="px-3 py-2 font-medium">Lines</sort-th>
-                <sort-th :sort="historySort" col="closing" align="right" class="px-3 py-2 font-medium">Closing balance</sort-th>
+                <sort-th :sort="historySort" col="closing" align="right" amount class="px-3 py-2 font-medium">Closing balance</sort-th>
                 <sort-th :sort="historySort" col="issues" class="px-3 py-2 font-medium">Discrepancies</sort-th>
                 <th class="px-5 py-2"></th>
               </tr>

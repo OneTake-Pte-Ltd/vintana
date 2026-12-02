@@ -18,6 +18,7 @@ import ChartModeToggle from '../components/ChartModeToggle.js';
 import SearchInput from '../components/SearchInput.js';
 import SortTh from '../components/SortTh.js';
 import AppModal from '../components/AppModal.js';
+import EditHint from '../components/EditHint.js';
 import FormulaInput from '../components/FormulaInput.js';
 
 import LoginView from './views/Login.js';
@@ -262,6 +263,7 @@ app.component('chart-mode-toggle', ChartModeToggle);
 app.component('search-input', SearchInput);
 app.component('sort-th', SortTh);
 app.component('app-modal', AppModal);
+app.component('edit-hint', EditHint);
 app.component('formula-input', FormulaInput);
 app.component('assistant-panel', AssistantPanel);
 app.component('inline-edit', InlineEdit);

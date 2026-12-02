@@ -7,7 +7,7 @@ Financial planning app for OneTake AI: expenses, payroll, revenue, cash, P&L, fu
 * No build step. `index.html` loads Vue 3, Vue Router, Tailwind (Play CDN), Chart.js and Lucide from CDNs; the app is plain ES modules.
 * `js/app.js`: routes, app-wide state (scenario, date range, settings, cards) passed down with `provide`/`inject`, global components.
 * `js/views/*.js`: one file per page. Templates are template strings in the component.
-* `components/*.js`: shared components (`AppModal`, `SortTh`, `SearchInput`, `InlineEdit`, `ExpenseModal`, `EmployeeModal`...).
+* `components/*.js`: shared components (`AppModal`, `SortTh`, `EditHint`, `SearchInput`, `InlineEdit`, `ExpenseModal`, `EmployeeModal`...).
 * `js/*.js`: data and logic (`db.js` talks to the database, `schema.js` holds the tables, `expenses.js`, `cards.js`, `budget.js`...).
 * The database is libSQL, reached over its HTTP API from the browser. Amounts are stored in cents (integers). Months are `YYYY-MM` text.
 * A comment at the top of each file says what it is for; comments explain why, not what.
@@ -35,8 +35,12 @@ Financial planning app for OneTake AI: expenses, payroll, revenue, cash, P&L, fu
 
 ### Lists and tables
 
-* **Every list of items opens the item's edit form.** Clicking the item's name (or the row) opens the same form as "Edit": `ExpenseModal` for an expense, `EmployeeModal` for an employee, and so on. This applies wherever the item is listed, not only on its own page (an expense listed on the Cards page opens `ExpenseModal`).
+* **Clicking a row opens the item's edit form**: `ExpenseModal` for an expense, `EmployeeModal` for an employee, and so on. This applies wherever the item is listed, not only on its own page (an expense listed on the Cards page opens `ExpenseModal`).
+  * The row has `group cursor-pointer hover:bg-gray-50` and `@click` opening the form. There is no "Edit" link; an Actions column keeps only the other actions (Delete), and goes away when nothing else is in it.
+  * The item's name is a `<button>` that opens the same form (for the keyboard, with `aria-label="Edit <name>"`), followed by `<edit-hint/>`: a pencil shown while the row is hovered or focused, so it is clear the row can be edited.
+  * Controls inside the row (checkboxes, buttons, selects, `<inline-edit>`) stop the click (`@click.stop`, on the control or its cell) so they don't open the form.
 * **Every table is sortable** by clicking its column headers: use `useSort()` from `js/sort.js` and `<sort-th>` for each header. The sort is remembered per table in the browser. Empty values go last in both directions.
+  * Amount columns sort largest first on the first click: `<sort-th ... amount>`. Other columns sort A to Z, oldest first, smallest first.
 * A list long enough to scroll has a search field (`<search-input>`), and filters where they help (category, department, account...).
 * Wide tables scroll sideways on phones (`overflow-x-auto`), and the first column (the item's name) stays visible (`sticky-col`).
 * A table of amounts has a total row at the bottom (`<tfoot>`), for what is shown after search and filters.
@@ -55,7 +59,7 @@ Financial planning app for OneTake AI: expenses, payroll, revenue, cash, P&L, fu
 
 ### Deleting and confirming
 
-* Ask before deleting, or before any change that can't be undone, with the app's own dialog: `const ok = await inject('confirm')({ title, message, confirmLabel })`. Never the browser's `confirm()` or `alert()`.
+* Ask before deleting, or before any change that can't be undone, with the app's own dialog: `const ok = await inject('confirm')({ title, message, confirmLabel })`. Never the browser's `confirm()`, `alert()` or `prompt()`: a question that needs a typed answer (a new department's name) is a small `<app-modal>` form.
 * Say what will be lost or what happens to linked data ("Its 3 expenses will have no card").
 
 ### Feedback

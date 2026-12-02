@@ -260,7 +260,7 @@ export default {
       { key: 'category', label: 'Category' },
       { key: 'subcategory', label: 'Sub-category' },
       { key: 'recurrence', label: 'Recurrence' },
-      { key: 'amount', label: 'Amount', right: true },
+      { key: 'amount', label: 'Amount', right: true, amount: true },
     ];
 
     return {
@@ -339,9 +339,8 @@ export default {
           <table class="w-full text-sm">
             <thead>
               <tr class="bg-gray-50 border-b border-gray-200">
-                <sort-th v-for="col in columns" :key="col.key" :sort="sort" :col="col.key" :align="col.right ? 'right' : 'left'"
+                <sort-th v-for="col in columns" :key="col.key" :sort="sort" :col="col.key" :align="col.right ? 'right' : 'left'" :amount="!!col.amount"
                   :class="['px-4 py-3 text-xs font-medium uppercase text-gray-500', col === columns[0] ? 'sticky-col bg-gray-50' : '']">{{ col.label }}</sort-th>
-                <th class="px-4 py-3"><span class="sr-only">Open</span></th>
               </tr>
             </thead>
             <tbody>
@@ -351,9 +350,8 @@ export default {
                   <td class="px-4 py-2 text-right text-xs font-semibold text-gray-700 tabular-nums whitespace-nowrap">
                     <span v-if="g.in" class="text-emerald-700">+{{ formatCents(g.in) }}</span><span v-if="g.in && g.out" class="text-gray-300"> · </span><span v-if="g.out">{{ formatCents(g.out) }}</span>
                   </td>
-                  <td></td>
                 </tr>
-                <tr v-for="c in g.charges" :key="c.key" @click="open(c)" :class="['border-b border-gray-100 cursor-pointer', isIn(c) ? 'bg-emerald-50/40 hover:bg-emerald-50' : 'hover:bg-gray-50']">
+                <tr v-for="c in g.charges" :key="c.key" @click="open(c)" :class="['group border-b border-gray-100 cursor-pointer', isIn(c) ? 'bg-emerald-50/40 hover:bg-emerald-50' : 'hover:bg-gray-50']">
                   <td class="sticky-col px-4 py-3 whitespace-nowrap">
                     <div class="text-gray-900">{{ fmtDate(c.date) }}</div>
                     <div class="text-xs text-gray-400">{{ daysAway(c.date) }}</div>
@@ -362,8 +360,9 @@ export default {
                   </td>
                   <td class="px-4 py-3 min-w-[10rem] md:min-w-[15rem]">
                     <div class="flex items-center gap-2 flex-wrap">
-                      <button type="button" @click.stop="open(c)" class="font-medium text-left text-gray-900 hover:text-indigo-700 hover:underline"
-                        :title="c.kind === 'expense' && c.charge_label ? 'Charge label: ' + c.charge_label : (c.charge_label || '')">{{ c.name }}</button>
+                      <button type="button" @click.stop="open(c)" :aria-label="(isIn(c) ? 'Show the sales of ' : 'Edit ') + c.name"
+                        class="inline-flex items-center font-medium text-left text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded"
+                        :title="c.kind === 'expense' && c.charge_label ? 'Charge label: ' + c.charge_label : (c.charge_label || '')">{{ c.name }}<edit-hint v-if="!isIn(c)"/></button>
                       <span v-if="c.company && !isIn(c)" :class="['inline-flex items-center px-2 py-0.5 rounded-full text-xs whitespace-nowrap', c.kind === 'payroll' ? 'bg-indigo-50 text-indigo-700' : 'bg-gray-100 text-gray-600']">{{ c.company }}</span>
                       <span v-if="isIn(c) && c.projectedShare > 0.001" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs whitespace-nowrap bg-emerald-100 text-emerald-800" :title="payoutTitle(c)">{{ c.projectedShare > 0.999 ? 'Projected' : 'Partly projected' }}</span>
                     </div>
@@ -387,30 +386,24 @@ export default {
                   </td>
                   <td v-if="isIn(c)" class="px-4 py-3 text-right text-emerald-700 font-medium tabular-nums whitespace-nowrap" :title="payoutTitle(c)">+{{ formatCents(c.amount) }}</td>
                   <td v-else class="px-4 py-3 text-right text-gray-900 tabular-nums whitespace-nowrap">{{ formatCents(c.amount) }}</td>
-                  <td class="px-2 py-3 text-right">
-                    <button @click.stop="open(c)" class="text-indigo-600 hover:text-indigo-800 text-xs whitespace-nowrap">{{ isIn(c) ? 'Sales' : c.kind === 'payroll' ? 'Open in Payroll' : 'Open' }}</button>
-                  </td>
                 </tr>
               </template>
               <tr v-if="!charges.length">
-                <td colspan="7" class="px-4 py-8 text-center text-gray-400">Nothing in the {{ periodLabel }}</td>
+                <td colspan="6" class="px-4 py-8 text-center text-gray-400">Nothing in the {{ periodLabel }}</td>
               </tr>
             </tbody>
             <tfoot v-if="charges.length">
               <tr v-if="totalIn" class="border-t border-gray-200 text-gray-500">
                 <td colspan="5" class="px-4 pt-3">Money in</td>
                 <td class="px-4 pt-3 text-right text-emerald-700 tabular-nums">+{{ formatCents(totalIn) }}</td>
-                <td></td>
               </tr>
               <tr :class="totalIn ? 'text-gray-500' : 'border-t border-gray-200 text-gray-500'">
                 <td colspan="5" class="px-4 pt-1">Money out</td>
                 <td class="px-4 pt-1 text-right tabular-nums">{{ formatCents(total) }}</td>
-                <td></td>
               </tr>
               <tr class="border-t-2 border-gray-300 bg-gray-50">
                 <td colspan="5" class="px-4 py-3 font-semibold text-gray-900">Net</td>
                 <td :class="['px-4 py-3 text-right font-bold tabular-nums', net >= 0 ? 'text-emerald-700' : 'text-red-700']">{{ net >= 0 ? '+' : '' }}{{ formatCents(net) }}</td>
-                <td></td>
               </tr>
             </tfoot>
           </table>
@@ -436,9 +429,9 @@ export default {
                   <tr class="bg-gray-50 text-left text-xs text-gray-500 uppercase">
                     <sort-th :sort="salesSort" col="date" class="px-3 py-2 font-medium">Date</sort-th>
                     <sort-th :sort="salesSort" col="id" class="px-3 py-2 font-medium">{{ detail.line.company }} id</sort-th>
-                    <sort-th :sort="salesSort" col="paid" align="right" class="px-3 py-2 font-medium">Customer paid <span class="normal-case font-normal">(excl. VAT)</span></sort-th>
-                    <sort-th :sort="salesSort" col="fee" align="right" class="px-3 py-2 font-medium">Fee</sort-th>
-                    <sort-th :sort="salesSort" col="net" align="right" class="px-3 py-2 font-medium">You receive</sort-th>
+                    <sort-th :sort="salesSort" col="paid" align="right" amount class="px-3 py-2 font-medium">Customer paid <span class="normal-case font-normal">(excl. VAT)</span></sort-th>
+                    <sort-th :sort="salesSort" col="fee" align="right" amount class="px-3 py-2 font-medium">Fee</sort-th>
+                    <sort-th :sort="salesSort" col="net" align="right" amount class="px-3 py-2 font-medium">You receive</sort-th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100">

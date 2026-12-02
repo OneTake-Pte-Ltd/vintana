@@ -119,10 +119,19 @@ export default {
       const known = new Set([...departments.value, ...Object.keys(settings.value?.dept_mapping || {}), ...Object.keys(DEFAULT_DEPT_MAPPING)]);
       return [{ value: null, label: 'None' }, ...[...known].sort().map(d => ({ value: d, label: d })), { value: NEW_DEPT, label: 'New department...' }];
     });
+    // "New department..." asks for its name in a dialog, then saves it on the employee
+    const newDept = ref(null); // { emp, name } while the dialog is open
+    function addDepartment() {
+      const name = newDept.value.name.trim();
+      if (!name) return;
+      const { emp } = newDept.value;
+      newDept.value = null;
+      saveField(emp, 'department', name);
+    }
     async function saveField(emp, field, value) {
       if (field === 'department' && value === NEW_DEPT) {
-        value = (window.prompt('Name of the new department') || '').trim();
-        if (!value) return;
+        newDept.value = { emp, name: '' };
+        return;
       }
       try {
         if (emp._source === 'scenario') await execute(`UPDATE scenario_employees SET ${field}=? WHERE id=?`, [value, emp._scenarioEmployeeId]);
@@ -176,7 +185,7 @@ export default {
     onBeforeUnmount(() => { if (donutChart) donutChart.destroy(); });
     watch([scenarioId, dateRange], async () => { await loadEmployees(); await nextTick(); renderCharts(); }, { deep:true });
 
-    return { loading, filteredEmployees, paidFor, paidDiffers, monthLabel, showAll, hiddenCount, departments, deptOptions, saveField, deptFilter, search, sort,
+    return { newDept, addDepartment, loading, filteredEmployees, paidFor, paidDiffers, monthLabel, showAll, hiddenCount, departments, deptOptions, saveField, deptFilter, search, sort,
       shownSalary, shownCost, totalCost, headcount, showModal, editingEmployee, openAdd, openEdit, onEmployeeSaved, scenarioId,
       deleteEmployee, empCost, donutCanvas, payrollTrend, trendMode, EXPANDED_LEGEND, formatCents, scenarioIsBase };
   },
@@ -228,14 +237,14 @@ export default {
       <div class="overflow-x-auto">
         <table class="w-full text-sm">
           <thead><tr class="bg-gray-50 border-b border-gray-200">
-            <sort-th v-for="col in [{key:'name',label:'Name'},{key:'role',label:'Role'},{key:'department',label:'Dept'},{key:'salary_monthly',label:'Gross salary'},{key:'tax_pct',label:'Tax %'},{key:'total_cost',label:'Total cost'},{key:'start_date',label:'Start'},{key:'end_date',label:'End'}]"
-              :key="col.key" :sort="sort" :col="col.key" :class="col.key === 'name' ? 'sticky-col bg-gray-50' : ''" class="px-4 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider whitespace-nowrap">{{ col.label }}</sort-th>
+            <sort-th v-for="col in [{key:'name',label:'Name'},{key:'role',label:'Role'},{key:'department',label:'Dept'},{key:'salary_monthly',label:'Gross salary',amount:true},{key:'tax_pct',label:'Tax %'},{key:'total_cost',label:'Total cost',amount:true},{key:'start_date',label:'Start'},{key:'end_date',label:'End'}]"
+              :key="col.key" :sort="sort" :col="col.key" :amount="!!col.amount" :class="col.key === 'name' ? 'sticky-col bg-gray-50' : ''" class="px-4 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider whitespace-nowrap">{{ col.label }}</sort-th>
             <sort-th :sort="sort" col="last_paid" class="px-4 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider whitespace-nowrap" title="From imported bank statements">Last paid</sort-th>
             <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
           </tr></thead>
           <tbody class="divide-y divide-gray-100">
-            <tr v-for="emp in filteredEmployees" :key="emp.id||emp._scenarioEmployeeId" class="hover:bg-gray-50 transition-colors">
-              <td class="sticky-col px-4 py-3 font-medium text-gray-900"><button type="button" @click="openEdit(emp)" class="text-left hover:text-indigo-600 hover:underline" title="Edit employee">{{ emp.name }}</button></td>
+            <tr v-for="emp in filteredEmployees" :key="emp.id||emp._scenarioEmployeeId" class="group hover:bg-gray-50 transition-colors cursor-pointer" @click="openEdit(emp)">
+              <td class="sticky-col px-4 py-3 font-medium text-gray-900"><button type="button" @click.stop="openEdit(emp)" :aria-label="'Edit ' + emp.name" class="inline-flex items-center text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded">{{ emp.name }}<edit-hint/></button></td>
               <td class="px-4 py-3 text-gray-600"><inline-edit :value="emp.role" placeholder="Add role" @save="v => saveField(emp, 'role', v)"/></td>
               <td class="px-4 py-3 text-gray-600"><inline-edit :value="emp.department" :options="deptOptions" placeholder="None" @save="v => saveField(emp, 'department', v)"/></td>
               <td class="px-4 py-3 text-gray-900">{{ formatCents(emp.salary_monthly) }}</td>
@@ -251,8 +260,7 @@ export default {
                 <span v-else class="text-gray-300">-</span>
               </td>
               <td class="px-4 py-3"><div class="flex items-center gap-2">
-                <button @click="openEdit(emp)" class="text-indigo-600 hover:text-indigo-800 text-xs font-medium">Edit</button>
-                <button @click="deleteEmployee(emp)" class="text-red-500 hover:text-red-700 text-xs font-medium">Delete</button>
+                <button @click.stop="deleteEmployee(emp)" class="text-red-500 hover:text-red-700 text-xs font-medium">Delete</button>
               </div></td>
             </tr>
             <tr v-if="filteredEmployees.length===0"><td colspan="10" class="px-4 py-8 text-center text-gray-400">No employees</td></tr>
@@ -269,6 +277,15 @@ export default {
       </div>
     </div>
   </template>
+  <app-modal v-if="newDept" title="New department" size="sm" @close="newDept = null">
+    <label for="new-dept" class="block text-sm font-medium text-gray-700 mb-1">Name</label>
+    <input id="new-dept" v-model="newDept.name" @keydown.enter.prevent="addDepartment" type="text" placeholder="e.g. Customer success"
+      class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
+    <template #footer>
+      <button @click="newDept = null" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
+      <button @click="addDepartment" :disabled="!newDept.name.trim()" class="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">Add department</button>
+    </template>
+  </app-modal>
   <employee-modal v-if="showModal" :employee="editingEmployee" :scenario-id="scenarioId" :scenario-is-base="scenarioIsBase"
     :departments="departments" @saved="onEmployeeSaved" @close="showModal = false"/>
 </div>`,

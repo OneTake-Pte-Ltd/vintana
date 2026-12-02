@@ -177,20 +177,19 @@ export default {
             <tr class="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
               <sort-th :sort="sort" col="name" class="sticky-col pb-2 pr-3 font-medium">Name</sort-th>
               <sort-th :sort="sort" col="month" class="pb-2 pr-3 font-medium">Month</sort-th>
-              <sort-th :sort="sort" col="amount" align="right" class="pb-2 font-medium">Amount</sort-th>
+              <sort-th :sort="sort" col="amount" align="right" amount class="pb-2 font-medium">Amount</sort-th>
               <sort-th :sort="sort" col="notes" class="pb-2 pl-3 font-medium">Notes</sort-th>
               <th class="pb-2 font-medium text-right">Actions</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="ev in shownEvents" :key="ev.id" class="border-b border-gray-50">
-              <td class="sticky-col py-2.5 pr-3 text-gray-900"><button type="button" @click="openEdit(ev)" :aria-label="'Edit ' + ev.name" class="text-left hover:text-indigo-600 hover:underline">{{ ev.name }}</button> <span v-if="ev.is_actual" class="ml-1 inline-flex px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs">Received</span></td>
+            <tr v-for="ev in shownEvents" :key="ev.id" class="group border-b border-gray-50 hover:bg-gray-50 cursor-pointer" @click="openEdit(ev)">
+              <td class="sticky-col py-2.5 pr-3 text-gray-900"><button type="button" @click.stop="openEdit(ev)" :aria-label="'Edit ' + ev.name" class="inline-flex items-center text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded">{{ ev.name }}<edit-hint/></button> <span v-if="ev.is_actual" class="ml-1 inline-flex px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs">Received</span></td>
               <td class="py-2.5 text-gray-500">{{ monthLabel(ev.month) }}</td>
               <td class="py-2.5 text-right text-gray-900 tabular-nums">{{ formatCents(ev.amount) }}</td>
               <td class="py-2.5 pl-3 text-gray-500 max-w-[200px] truncate">{{ ev.notes || '' }}</td>
               <td class="py-2.5 text-right space-x-2">
-                <button @click="openEdit(ev)" class="text-indigo-600 hover:text-indigo-700 text-xs">Edit</button>
-                <button @click="remove(ev)" class="text-red-500 hover:text-red-600 text-xs">Delete</button>
+                <button @click.stop="remove(ev)" class="text-red-500 hover:text-red-600 text-xs">Delete</button>
               </td>
             </tr>
           </tbody>

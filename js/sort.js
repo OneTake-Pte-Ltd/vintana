@@ -21,9 +21,10 @@ export function useSort(key, { col = null, asc = true } = {}) {
   const state = Vue.reactive({
     col: saved?.col ?? col,
     asc: saved ? !!saved.asc : asc,
-    toggle(c) {
+    // A new column sorts ascending, or largest first when `descFirst` (amounts: see CLAUDE.md)
+    toggle(c, descFirst = false) {
       if (state.col === c) state.asc = !state.asc;
-      else { state.col = c; state.asc = true; }
+      else { state.col = c; state.asc = !descFirst; }
       try { localStorage.setItem(storeKey, JSON.stringify({ col: state.col, asc: state.asc })); } catch { /* storage unavailable */ }
     },
     // Sorted copy of `list`. getters: { column: row => value }. Ties keep the list's own order.

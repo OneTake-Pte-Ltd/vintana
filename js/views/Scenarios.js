@@ -206,16 +206,17 @@ export default {
     <search-input v-if="scenarios.length" v-model="search" placeholder="Search scenarios..." class="mb-4 max-w-sm"/>
     <p v-if="scenarios.length && !shownScenarios.length" class="text-sm text-gray-400 text-center py-8">No scenarios match your search</p>
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
-      <div v-for="s in shownScenarios" :key="s.id" class="bg-white rounded-xl border border-gray-200 p-5 flex flex-col">
+      <div v-for="s in shownScenarios" :key="s.id" @click="!s.is_base && openEdit(s)"
+        :class="['bg-white rounded-xl border border-gray-200 p-5 flex flex-col', s.is_base ? '' : 'group cursor-pointer hover:border-indigo-300 hover:shadow-sm transition']">
         <div class="flex items-start justify-between mb-2">
           <div v-if="s.is_base" class="font-semibold text-gray-900">{{ s.name }}</div>
-          <button v-else type="button" @click="openEdit(s)" :aria-label="'Edit ' + s.name" class="font-semibold text-gray-900 text-left hover:text-indigo-600 hover:underline">{{ s.name }}</button>
+          <button v-else type="button" @click.stop="openEdit(s)" :aria-label="'Edit ' + s.name"
+            class="inline-flex items-center font-semibold text-gray-900 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded">{{ s.name }}<edit-hint/></button>
           <span v-if="s.is_base" class="ml-2 px-2 py-0.5 text-xs font-medium bg-indigo-100 text-indigo-700 rounded-full flex-shrink-0">Base</span>
         </div>
         <p class="text-sm text-gray-500 mb-3 flex-1">{{ s.description || 'No description' }}</p>
         <div class="text-xs text-gray-400 mb-3">Created {{ fmtDate(s.created_at) }}</div>
-        <div class="flex gap-2 flex-wrap">
-          <button @click="openEdit(s)" :disabled="s.is_base" class="px-3 py-1.5 text-xs border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed">Edit</button>
+        <div class="flex gap-2 flex-wrap cursor-default" @click.stop>
           <button @click="openCreate(); createForm.mode = 'duplicate'; createForm.sourceId = s.id" class="px-3 py-1.5 text-xs border border-gray-200 rounded-lg hover:bg-gray-50">Duplicate</button>
           <button @click="doDelete(s)" :disabled="s.is_base" class="px-3 py-1.5 text-xs text-red-600 border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed">Delete</button>
           <button @click="openCompare" class="px-3 py-1.5 text-xs text-indigo-600 border border-indigo-200 rounded-lg hover:bg-indigo-50">Compare</button>

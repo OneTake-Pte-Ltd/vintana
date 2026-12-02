@@ -413,7 +413,7 @@ export default {
           <tr class="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
             <sort-th :sort="movementSort" col="name" class="sticky-col pb-2 pr-3 font-medium">Name</sort-th>
             <sort-th :sort="movementSort" col="company" class="pb-2 pr-3 font-medium">Company</sort-th>
-            <sort-th :sort="movementSort" col="amount" align="right" class="pb-2 font-medium">Amount</sort-th>
+            <sort-th :sort="movementSort" col="amount" align="right" amount class="pb-2 font-medium">Amount</sort-th>
             <sort-th :sort="movementSort" col="date" align="right" class="pb-2 font-medium">Date</sort-th>
           </tr>
         </thead>
@@ -428,8 +428,8 @@ export default {
               <td class="py-2.5 text-right text-gray-500">{{ formatRenewalDate(r) }}</td>
             </tr>
             <tr v-else @click="openCharge(r)" @keydown.enter="openCharge(r)" tabindex="0"
-              :aria-label="'Edit ' + r.name" class="border-b border-gray-50 hover:bg-gray-50 cursor-pointer focus:outline-none focus-visible:bg-indigo-50">
-              <td class="sticky-col py-2.5 pr-3 text-gray-900">{{ r.name }}
+              :aria-label="'Edit ' + r.name" class="group border-b border-gray-50 hover:bg-gray-50 cursor-pointer focus:outline-none focus-visible:bg-indigo-50">
+              <td class="sticky-col py-2.5 pr-3 text-gray-900">{{ r.name }}<edit-hint/>
                 <span v-if="r.kind === 'payroll'" class="ml-1 inline-flex items-center px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 text-[11px]">Payroll</span></td>
               <td class="py-2.5 text-gray-500">{{ r.company || '' }}</td>
               <td class="py-2.5 text-right tabular-nums text-gray-900">{{ formatCents(r.amount) }}</td>

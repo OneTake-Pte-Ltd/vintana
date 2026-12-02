@@ -297,7 +297,7 @@ export default {
                     row.type === 'subgroup' ? 'font-medium text-gray-800' : '',
                     row.level === 2 ? 'pl-12' : row.indent ? 'pl-8' : 'pl-4',
                   ]">
-                <span :class="clickable(row) ? 'group-hover:text-indigo-700 group-hover:underline group-focus-visible:text-indigo-700 group-focus-visible:underline' : ''">{{ row.label }}</span>
+                <span>{{ row.label }}</span><edit-hint v-if="clickable(row)"/>
               </td>
               <td v-for="m in months" :key="m"
                   :class="[

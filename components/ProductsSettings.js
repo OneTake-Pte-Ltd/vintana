@@ -259,7 +259,7 @@ export default {
                 <tr class="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
                   <th class="sticky-col px-3 py-2 w-8"><input type="checkbox" :checked="allSelected" @change="toggleAll" aria-label="Select all plans"/></th>
                   <sort-th :sort="planSort" col="plan" class="px-3 py-2 font-medium">Plan</sort-th>
-                  <sort-th :sort="planSort" col="mrr" align="right" class="px-3 py-2 font-medium whitespace-nowrap">MRR {{ lastActualMonth() }}</sort-th>
+                  <sort-th :sort="planSort" col="mrr" align="right" amount class="px-3 py-2 font-medium whitespace-nowrap">MRR {{ lastActualMonth() }}</sort-th>
                   <sort-th :sort="planSort" col="line" class="px-3 py-2 font-medium">Product line</sort-th>
                 </tr>
               </thead>

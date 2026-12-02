@@ -394,19 +394,20 @@ export default {
                 </th>
                 <sort-th :sort="sort" col="name" class="px-4 py-2.5">Expense</sort-th>
                 <sort-th :sort="sort" col="category" class="px-4 py-2.5">Category</sort-th>
-                <sort-th :sort="sort" col="amount" align="right" class="px-4 py-2.5">Monthly</sort-th>
+                <sort-th :sort="sort" col="amount" align="right" amount class="px-4 py-2.5">Monthly</sort-th>
                 <sort-th :sort="sort" col="recurrence" class="px-4 py-2.5">Recurrence</sort-th>
                 <th v-if="!s.readonly" class="px-4 py-2.5 text-right">Card</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-100">
-              <tr v-for="row in s.rows" :key="row.id" :class="selected.has(row.id) ? 'bg-indigo-50/50' : 'hover:bg-gray-50'">
-                <td class="px-4 py-2.5">
+              <tr v-for="row in s.rows" :key="row.id" @click="editId = row.id"
+                :class="['group cursor-pointer', selected.has(row.id) ? 'bg-indigo-50/50' : 'hover:bg-gray-50']">
+                <td class="px-4 py-2.5" @click.stop>
                   <input v-if="!s.readonly" type="checkbox" :checked="selected.has(row.id)" @change="toggle(row.id)" :aria-label="'Select ' + row.name" class="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"/>
                 </td>
                 <td class="px-4 py-2.5">
-                  <button type="button" @click="editId = row.id" :aria-label="'Edit ' + row.name"
-                    class="text-left text-gray-900 hover:text-indigo-700 hover:underline underline-offset-4">{{ row.name }}</button>
+                  <button type="button" @click.stop="editId = row.id" :aria-label="'Edit ' + row.name"
+                    class="inline-flex items-center text-left text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded">{{ row.name }}<edit-hint/></button>
                   <div v-if="row.company || endedLabel(row)" class="text-xs text-gray-400">{{ [row.company, endedLabel(row)].filter(Boolean).join(' · ') }}</div>
                 </td>
                 <td class="px-4 py-2.5 text-gray-600">
@@ -419,7 +420,7 @@ export default {
                 </td>
                 <td class="px-4 py-2.5 text-right tabular-nums text-gray-900">{{ formatCents(row.cur_amount) }}</td>
                 <td class="px-4 py-2.5 text-gray-500">{{ recurrenceLabel(row.recurrence) }}</td>
-                <td v-if="!s.readonly" class="px-4 py-2.5">
+                <td v-if="!s.readonly" class="px-4 py-2.5 cursor-default" @click.stop>
                   <div class="flex items-center justify-end gap-2">
                     <button v-if="view === 'unassigned' && suggestionFor(row)" @click="move([row.id], suggestionFor(row).id)"
                       class="px-2.5 py-1 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 whitespace-nowrap"

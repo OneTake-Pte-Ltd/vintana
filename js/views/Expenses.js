@@ -200,7 +200,7 @@ export default {
       { key: 'name', label: 'Expense', align: 'left' },
       { key: 'category', label: 'Category', align: 'left' },
       { key: 'subcategory', label: 'Sub-category', align: 'left' },
-      { key: 'budget', label: 'Budget', align: 'right' },
+      { key: 'budget', label: 'Budget', align: 'right', amount: true },
       { key: 'renewal', label: 'Renewal', align: 'left' },
       { key: 'recurrence', label: 'Recurrence', align: 'left' },
       { key: 'period', label: 'Period', align: 'left' },
@@ -473,29 +473,29 @@ export default {
           <table class="w-full text-sm">
             <thead>
               <tr class="bg-gray-50 border-b border-gray-200">
-                <sort-th v-for="col in columns" :key="col.key" :sort="sort" :col="col.key" :align="col.align"
+                <sort-th v-for="col in columns" :key="col.key" :sort="sort" :col="col.key" :align="col.align" :amount="!!col.amount"
                   :class="['px-4 py-3 text-xs font-medium uppercase text-gray-500', col === columns[0] ? 'sticky-col bg-gray-50' : '']">{{ col.label }}</sort-th>
                 <th class="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Actions</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-100">
               <template v-for="row in filtered" :key="row.id">
-              <tr class="hover:bg-gray-50">
+              <tr class="group hover:bg-gray-50 cursor-pointer" @click="openEdit(row)">
                 <td class="sticky-col px-4 py-3 min-w-[10rem] md:min-w-[15rem]" :class="isSelected(row) ? 'bg-indigo-50/60' : ''">
                   <div class="flex items-center gap-2 flex-wrap">
-                    <input type="checkbox" :checked="isSelected(row)" @change="toggleSelected(row)" :aria-label="'Select ' + row.name + ' to merge'"
+                    <input type="checkbox" :checked="isSelected(row)" @click.stop @change="toggleSelected(row)" :aria-label="'Select ' + row.name + ' to merge'"
                       class="h-3.5 w-3.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"/>
-                    <button v-if="budgetLines[row.id]" @click="toggleLines(row.id)" :aria-expanded="expanded.has(row.id)"
+                    <button v-if="budgetLines[row.id]" @click.stop="toggleLines(row.id)" :aria-expanded="expanded.has(row.id)"
                       :aria-label="(expanded.has(row.id) ? 'Hide' : 'Show') + ' budget lines of ' + row.name" class="-ml-1 p-0.5 rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100">
                       <svg class="w-3.5 h-3.5 transition-transform" :class="expanded.has(row.id) ? 'rotate-90' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
                     </button>
-                    <inline-edit :value="row.name" @save="v => saveField(row, 'name', v)">
-                      <span class="font-medium text-gray-900" :title="row.charge_label ? 'Charge label: ' + row.charge_label : ''">{{ row.name }}</span>
-                    </inline-edit>
+                    <button type="button" @click.stop="openEdit(row)" :aria-label="'Edit ' + row.name"
+                      class="inline-flex items-center text-left font-medium text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded"
+                      :title="row.charge_label ? 'Charge label: ' + row.charge_label : ''">{{ row.name }}<edit-hint/></button>
                     <span v-if="row.company" class="inline-flex items-center px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 text-xs whitespace-nowrap">{{ row.company }}</span>
                   </div>
                   <div v-if="row.charge_label" class="text-xs text-gray-400 mt-0.5 truncate max-w-[18rem]" :title="row.charge_label">{{ row.charge_label }}</div>
-                  <button v-if="budgetLines[row.id]" @click="toggleLines(row.id)" class="text-xs text-indigo-600 hover:text-indigo-800 mt-0.5">{{ budgetLines[row.id].length }} budget line{{ budgetLines[row.id].length !== 1 ? 's' : '' }}</button>
+                  <button v-if="budgetLines[row.id]" @click.stop="toggleLines(row.id)" class="text-xs text-indigo-600 hover:text-indigo-800 mt-0.5">{{ budgetLines[row.id].length }} budget line{{ budgetLines[row.id].length !== 1 ? 's' : '' }}</button>
                 </td>
                 <td class="px-4 py-3 text-gray-600 whitespace-nowrap">
                   <inline-edit :value="row.category_id" :options="catOptions" :display="row.category_name" @save="v => saveField(row, 'category_id', v)"/>
@@ -514,7 +514,7 @@ export default {
                 <td v-if="ownSchedules(row)" class="px-4 py-3 text-gray-400 text-xs">Per line</td>
                 <td v-else class="px-4 py-3 text-gray-600">{{ row.recurrence === 'weekly' ? weeklyDay(row) : row.recurrence === 'threshold' ? (row.billing_threshold ? 'Each ' + formatCents(row.billing_threshold) : '') : ordinalDay(row.renewal_day) }}</td>
                 <td class="px-4 py-3 text-gray-600 whitespace-nowrap">
-                  <button v-if="ownSchedules(row)" @click="toggleLines(row.id)" class="text-gray-600 hover:text-gray-900"
+                  <button v-if="ownSchedules(row)" @click.stop="toggleLines(row.id)" class="text-gray-600 hover:text-gray-900"
                     title="Each budget line is billed on its own schedule: show the lines">Multiple</button>
                   <inline-edit v-else :value="row.recurrence" :options="RECURRENCE_OPTIONS" :display="recurrenceLabel(row.recurrence)" @save="v => saveField(row, 'recurrence', v)"/>
                 </td>
@@ -536,7 +536,6 @@ export default {
                   </span>
                 </td>
                 <td class="px-4 py-3 text-right">
-                  <button @click.stop="openEdit(row)" class="text-indigo-600 hover:text-indigo-800 text-xs mr-2">Edit</button>
                   <button @click.stop="deleteExpense(row)" class="text-red-500 hover:text-red-700 text-xs">Delete</button>
                 </td>
               </tr>
