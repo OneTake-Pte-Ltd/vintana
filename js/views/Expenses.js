@@ -9,6 +9,7 @@ import ExpenseModal from '../../components/ExpenseModal.js';
 import { loadCards, paidByValue, paidByLabel, paidByOptions, setPaidBy, categoryMismatch } from '../cards.js';
 import { loadScenarioEmployees, employeeCost, isEmployedIn, payrollCategory } from '../payroll.js';
 import { donutConfig, trendConfig, stackedConfig, persistentRef, EXPANDED_LEGEND } from '../miniCharts.js';
+import { useSort } from '../sort.js';
 
 export default {
   name: 'ExpensesView',
@@ -19,6 +20,7 @@ export default {
     const dateRange = inject('dateRange');
     const settings = inject('settings');
     const toast = inject('toast');
+    const confirm = inject('confirm');
     const reloadCards = inject('reloadCards');
 
     const items = ref([]);
@@ -30,7 +32,6 @@ export default {
     // Expense form: closed, or open on an expense id (null = new expense)
     const modalOpen = ref(false);
     const modalItemId = ref(null);
-    const deleteTarget = ref(null);
     const includePayroll = ref(true);
     const employees = ref([]);
     const monthlyExpenses = ref({});
@@ -38,8 +39,7 @@ export default {
     const trendMode = persistentRef('vintana.chart.expensesTrend', 'total');
     const spentInRange = ref(new Set());
     const showAll = ref(false);
-    const sortCol = ref(null);
-    const sortAsc = ref(true);
+    const sort = useSort('expenses', { col: null, asc: true });
     // Budget lines of each expense, and this month's formula variables to show their amounts
     const budgetLines = ref({});
     const formulaCtx = ref({});
@@ -177,10 +177,6 @@ export default {
       period: r => r.start_month || '',
       card: r => cardLabel(r).toLowerCase(),
     };
-    const toggleSort = (col) => {
-      if (sortCol.value === col) sortAsc.value = !sortAsc.value;
-      else { sortCol.value = col; sortAsc.value = true; }
-    };
 
     const filtered = computed(() => {
       let list = showAll.value ? items.value : items.value.filter(isRelevant);
@@ -196,17 +192,8 @@ export default {
           (budgetLines.value[r.id] || []).some(l => (l.name || '').toLowerCase().includes(q) || (l.charge_label || '').toLowerCase().includes(q))
         );
       }
-      if (!sortCol.value) return list;
-      const get = sortValue[sortCol.value];
-      const dir = sortAsc.value ? 1 : -1;
-      return [...list].sort((a, b) => {
-        const va = get(a), vb = get(b);
-        // Empty values always go last, whichever the direction
-        if (va == null || va === '') return vb == null || vb === '' ? 0 : 1;
-        if (vb == null || vb === '') return -1;
-        const cmp = typeof va === 'number' ? va - vb : String(va).localeCompare(String(vb));
-        return (cmp || (a.name || '').localeCompare(b.name || '')) * dir;
-      });
+      // Empty values go last whichever the direction (useSort)
+      return sort.apply(list, sortValue);
     });
 
     const columns = [
@@ -274,7 +261,7 @@ export default {
       if (trendMode.value !== 'stacked') {
         return trendConfig(labels,
           months.value.map(m => (monthlyExpenses.value[m] || 0) + (includePayroll.value ? payrollIn(m) : 0)),
-          'Total Expenses');
+          'Total expenses');
       }
       const byCat = monthlyByCategory.value;
       const order = categories.value.map(c => c.name);
@@ -327,12 +314,18 @@ export default {
       }
     };
 
-    const confirmDelete = async () => {
-      if (!deleteTarget.value) return;
+    const deleteExpense = async (row) => {
+      const n = (budgetLines.value[row.id] || []).length;
+      const ok = await confirm({
+        title: 'Delete expense',
+        message: `Delete ${row.name}? Its monthly values in every scenario` + (n ? ` and its ${n} budget line${n > 1 ? 's' : ''}` : '')
+          + ' will be lost, and bank statement lines matched to it will no longer be linked to an expense. This cannot be undone.',
+        confirmLabel: 'Delete',
+      });
+      if (!ok) return;
       try {
-        await execute('DELETE FROM expense_budget_lines WHERE expense_item_id = ?', [deleteTarget.value.id]).catch(() => {});
-        await execute('DELETE FROM expense_items WHERE id = ?', [deleteTarget.value.id]);
-        deleteTarget.value = null;
+        await execute('DELETE FROM expense_budget_lines WHERE expense_item_id = ?', [row.id]).catch(() => {});
+        await execute('DELETE FROM expense_items WHERE id = ?', [row.id]);
         toast('Expense deleted', 'success');
         await load();
       } catch (e) {
@@ -386,11 +379,11 @@ export default {
       selected, isSelected, toggleSelected, clearSelection, selectedRows, merge, merging, openMerge, mergeSubOptions, onMergeCategory,
       mixedCategories, confirmMerge, ownSchedules, hasOwnSchedule, lineSchedule,
       items, categories, subcategories, loading, search, categoryFilter, filtered, budgetLines, expanded, toggleLines, lineMonthly,
-      modalOpen, modalItemId, months, deleteTarget, load,
+      modalOpen, modalItemId, months, load,
       includePayroll, currentPayroll, monthlyTotal, categoryDonut, categoryBreakdown, filteredTotal, expensesTrend, trendMode, EXPANDED_LEGEND,
-      showAll, hiddenCount, columns, sortCol, sortAsc, toggleSort,
+      showAll, hiddenCount, columns, sort,
       cardLabel, cardOf, cardOptionsFor, cardMismatch, saveCard, paidByValue,
-      openAdd, openEdit, confirmDelete, saveField, catOptions, subOptionsFor, subName, hasSubcategories,
+      openAdd, openEdit, deleteExpense, saveField, catOptions, subOptionsFor, subName, hasSubcategories,
       RECURRENCE_OPTIONS, recurrenceLabel, formatCents, monthLabel, ordinalDay, weeklyDay,
     };
   },
@@ -406,7 +399,7 @@ export default {
             Include payroll
           </button>
           <button @click="openAdd" class="px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 transition-colors">
-            + Add Expense
+            + Add expense
           </button>
         </div>
       </div>
@@ -417,12 +410,12 @@ export default {
         <!-- KPI cards -->
         <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div class="bg-white rounded-xl border border-gray-200 p-5">
-            <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Monthly Expenses</span>
+            <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Monthly expenses</span>
             <div class="text-2xl font-bold text-gray-900 mt-2">{{ formatCents(monthlyTotal) }}</div>
             <div class="text-xs text-gray-400 mt-1">{{ includePayroll ? 'Incl. ' + formatCents(currentPayroll) + ' payroll' : 'Excl. payroll' }}</div>
           </div>
           <div class="bg-white rounded-xl border border-gray-200 p-5">
-            <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Cost by Category</span>
+            <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Cost by category</span>
             <div v-if="categoryBreakdown.length" class="mt-2 flex items-center gap-3">
               <chart-wrapper type="doughnut" :data="categoryDonut.data" :options="categoryDonut.options" height="140px" class="w-28 shrink-0"
                 title="Cost by category, this month" :expanded-options="{ plugins: { legend: { display: true, position: 'right', labels: { boxWidth: 14, padding: 12, font: { size: 13 } } } } }"/>
@@ -439,7 +432,7 @@ export default {
           </div>
           <div class="bg-white rounded-xl border border-gray-200 p-5">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Expenses Over Time</span>
+              <span class="text-xs font-medium text-gray-500 uppercase tracking-wider">Expenses over time</span>
               <chart-mode-toggle v-model="trendMode"/>
             </div>
             <chart-wrapper v-if="expensesTrend.data.labels.length" type="line" :data="expensesTrend.data" :options="expensesTrend.options" height="160px" class="mt-2"
@@ -480,14 +473,8 @@ export default {
           <table class="w-full text-sm">
             <thead>
               <tr class="bg-gray-50 border-b border-gray-200">
-                <th v-for="col in columns" :key="col.key"
-                  :aria-sort="sortCol === col.key ? (sortAsc ? 'ascending' : 'descending') : 'none'"
-                  :class="['px-4 py-3 text-xs font-medium uppercase', col.align === 'right' ? 'text-right' : 'text-left', col === columns[0] ? 'sticky-col bg-gray-50' : '']">
-                  <button @click="toggleSort(col.key)" class="inline-flex items-center gap-1 uppercase select-none hover:text-gray-700"
-                    :class="sortCol === col.key ? 'text-gray-900' : 'text-gray-500'">
-                    {{ col.label }}<span class="w-3 text-[10px]">{{ sortCol === col.key ? (sortAsc ? '\u25B2' : '\u25BC') : '' }}</span>
-                  </button>
-                </th>
+                <sort-th v-for="col in columns" :key="col.key" :sort="sort" :col="col.key" :align="col.align"
+                  :class="['px-4 py-3 text-xs font-medium uppercase text-gray-500', col === columns[0] ? 'sticky-col bg-gray-50' : '']">{{ col.label }}</sort-th>
                 <th class="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Actions</th>
               </tr>
             </thead>
@@ -520,7 +507,7 @@ export default {
                 </td>
                 <td class="px-4 py-3 text-right text-gray-900">
                   <span class="inline-flex items-center gap-1">
-                    <i v-if="row.is_formula" data-lucide="function-square" class="w-3 h-3 text-indigo-400"></i>
+                    <span v-if="row.is_formula" class="inline-flex"><i data-lucide="function-square" class="w-3 h-3 text-indigo-400"></i></span>
                     {{ formatCents(row.cur_amount) }}
                   </span>
                 </td>
@@ -550,7 +537,7 @@ export default {
                 </td>
                 <td class="px-4 py-3 text-right">
                   <button @click.stop="openEdit(row)" class="text-indigo-600 hover:text-indigo-800 text-xs mr-2">Edit</button>
-                  <button @click.stop="deleteTarget = row" class="text-red-500 hover:text-red-700 text-xs">Delete</button>
+                  <button @click.stop="deleteExpense(row)" class="text-red-500 hover:text-red-700 text-xs">Delete</button>
                 </td>
               </tr>
               <!-- Budget lines: what the expense's budget is made of (its forecast is their sum) -->
@@ -592,10 +579,8 @@ export default {
         @close="modalOpen = false" @saved="load" @lookups-changed="load"/>
 
       <!-- Merge dialog -->
-      <div v-if="merge" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 md:p-4" @click.self="merge = null" @keydown.esc="merge = null">
-        <div class="bg-white rounded-xl w-full max-w-lg max-h-[95vh] overflow-y-auto p-4 md:p-6" role="dialog" aria-modal="true" aria-labelledby="merge-title">
-          <h3 id="merge-title" class="text-lg font-semibold text-gray-900 mb-1">Merge {{ selectedRows.length }} expenses</h3>
-          <p class="text-sm text-gray-500 mb-4">For a supplier that bills several things: bank statement lines from it are then matched to one expense.</p>
+      <app-modal v-if="merge" :title="'Merge ' + selectedRows.length + ' expenses'" size="lg" :dismissable="!merging" @close="merge = null">
+          <p class="text-sm text-gray-500 -mt-3 mb-4">For a supplier that bills several things: bank statement lines from it are then matched to one expense.</p>
           <ul class="mb-4 divide-y divide-gray-100 rounded-lg border border-gray-200 text-sm">
             <li v-for="r in selectedRows" :key="r.id" class="flex items-center justify-between gap-3 px-3 py-2">
               <div class="min-w-0">
@@ -641,27 +626,14 @@ export default {
             <li>The forecast from this month on is the sum of the lines, the same in every scenario.</li>
             <li>The {{ selectedRows.length }} original expenses are then deleted. This can't be undone.</li>
           </ul>
-          <div class="flex justify-end gap-3 mt-5">
+          <template #footer>
             <button @click="merge = null" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
             <button @click="confirmMerge" :disabled="merging || !merge.name.trim() || !merge.category_id"
               class="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">
               {{ merging ? 'Merging...' : 'Merge ' + selectedRows.length + ' expenses' }}
             </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Delete Confirmation -->
-      <div v-if="deleteTarget" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-        <div class="bg-white rounded-xl p-6 max-w-sm mx-4">
-          <h3 class="text-lg font-semibold text-gray-900 mb-2">Delete Expense</h3>
-          <p class="text-sm text-gray-600 mb-6">Delete <strong>{{ deleteTarget.name }}</strong>? This will also remove all associated monthly values.</p>
-          <div class="flex justify-end gap-3">
-            <button @click="deleteTarget = null" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
-            <button @click="confirmDelete" class="px-4 py-2 text-sm bg-red-600 text-white rounded-lg hover:bg-red-700">Delete</button>
-          </div>
-        </div>
-      </div>
+          </template>
+      </app-modal>
     </div>
   `,
 };

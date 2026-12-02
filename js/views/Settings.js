@@ -58,7 +58,7 @@ const SaveBar = {
     <div class="flex items-center justify-end gap-3 mt-6 pt-4 border-t border-gray-100">
       <button v-if="dirty" type="button" @click="$emit('discard')" :disabled="saving" class="px-4 py-2 text-sm text-gray-600 hover:text-gray-900 disabled:opacity-50">Discard changes</button>
       <button type="button" @click="$emit('save')" :disabled="!dirty || saving" class="px-5 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-40 transition-colors">
-        {{ saving ? 'Saving...' : 'Save Settings' }}
+        {{ saving ? 'Saving...' : 'Save settings' }}
       </button>
     </div>
   `,
@@ -72,13 +72,13 @@ export default {
     const router = VueRouter.useRouter();
     const route = VueRouter.useRoute();
     const toast = inject('toast');
+    const confirm = inject('confirm');
     const dateRange = inject('dateRange');
     const reloadAppSettings = inject('loadSettings');
 
     const settings = ref(null);
     const loading = ref(true);
     const saving = ref(''); // id of the section being saved
-    const showResetConfirm = ref(false);
 
     const months = [
       'January', 'February', 'March', 'April', 'May', 'June',
@@ -319,6 +319,12 @@ export default {
       input.onchange = async (e) => {
         const file = e.target.files[0];
         if (!file) return;
+        const ok = await confirm({
+          title: 'Replace all data',
+          message: `Importing ${file.name} deletes all the data in the database (expenses, payroll, revenue, bank statements, cards, scenarios and settings) and replaces it with the backup's. This cannot be undone.`,
+          confirmLabel: 'Replace all data',
+        });
+        if (!ok) return;
         try {
           const text = await file.text();
           const dump = JSON.parse(text);
@@ -398,9 +404,14 @@ export default {
     };
 
     const doReset = async () => {
+      const ok = await confirm({
+        title: 'Reset all data',
+        message: 'This permanently deletes all the data in the database (expenses, payroll, revenue, bank accounts and statements, cards, scenarios and settings) and recreates empty tables. Export a JSON backup first if you may need it. This cannot be undone.',
+        confirmLabel: 'Reset everything',
+      });
+      if (!ok) return;
       try {
         await resetAllData();
-        showResetConfirm.value = false;
         toast('All data reset', 'success');
         setTimeout(() => location.reload(), 500);
       } catch (e) {
@@ -559,6 +570,12 @@ export default {
 
     const deleteAccount = async (acc) => {
       if (bankAccounts.value.length <= 1) return;
+      const ok = await confirm({
+        title: 'Remove bank account',
+        message: `Remove ${acc.bank_name}${acc.label ? ' (' + acc.label + ')' : ''}? It has no balances or statements yet, so only its name, label and settings are lost.`,
+        confirmLabel: 'Remove',
+      });
+      if (!ok) return;
       try {
         await execute('DELETE FROM bank_accounts WHERE id = ?', [acc.id]);
         await loadBankAccounts();
@@ -584,6 +601,15 @@ export default {
     };
     const expCategoryOptions = computed(() => categoryOptions(expCategories.value));
     const subsOf = catId => subcategories.value.filter(sc => sc.category_id === catId);
+    // Search over sub-category (and category) names; categories with no match are hidden while searching
+    const subSearch = ref('');
+    const shownSubsOf = catId => {
+      const q = subSearch.value.trim().toLowerCase();
+      if (!q) return subsOf(catId);
+      const catMatch = (expCategories.value.find(c => c.id === catId)?.name || '').toLowerCase().includes(q);
+      return subsOf(catId).filter(sc => catMatch || sc.name.toLowerCase().includes(q));
+    };
+    const shownSubCategories = computed(() => subSearch.value.trim() ? expCategories.value.filter(c => shownSubsOf(c.id).length) : expCategories.value);
     const addSubcategory = async () => {
       const name = newSub.value.name.trim();
       if (!name || !newSub.value.category_id) return;
@@ -618,7 +644,12 @@ export default {
     };
     const deleteSubcategory = async (sc) => {
       const n = subUsage.value[sc.id] || 0;
-      if (!window.confirm(`Delete "${sc.name}"?` + (n ? ` ${n} expense${n > 1 ? 's' : ''} will keep their category and have no sub-category.` : ''))) return;
+      const ok = await confirm({
+        title: 'Delete sub-category',
+        message: `Delete the sub-category ${sc.name}?` + (n ? ` Its ${n} expense${n > 1 ? 's' : ''} will keep their category and have no sub-category.` : ' No expense uses it.'),
+        confirmLabel: 'Delete',
+      });
+      if (!ok) return;
       try {
         await execute('UPDATE expense_items SET subcategory_id = NULL WHERE subcategory_id = ?', [sc.id]);
         await execute('DELETE FROM expense_subcategories WHERE id = ?', [sc.id]);
@@ -701,13 +732,13 @@ export default {
       deptEntries, addDeptEntry, removeDeptEntry,
       exportData, importData,
       csvKinds, csvBusy, csvErrors, exportCsv, importCsv,
-      showResetConfirm, doReset, disconnect,
+      doReset, disconnect,
       CURRENCIES, PROVIDERS, tokenHash,
       currentModel, currentModelName, picker, providerHealth, healthError, providerReady, setProvider,
       openPicker, closePicker, pickModel, filteredModels, modelMissing,
       bankAccounts, accountUsage, newAccount, currencyOptions, addAccount, updateAccount, deleteAccount,
       liveRows, liveConfigured, liveError, liveRefreshing, refreshLive, liveLastFetch, liveOptions, liveDisplay, LIVE_SOURCES, showTokenHash, copyTokenHash,
-      expCategories, subcategories, subUsage, newSub, expCategoryOptions, subsOf, closeWarning,
+      expCategories, subcategories, subUsage, newSub, expCategoryOptions, subsOf, subSearch, shownSubsOf, shownSubCategories, closeWarning,
       PLATFORMS, PLATFORM_LABELS, platformForm, platformHealth, platformCounts, platformState, platformSyncing, syncPlatforms, windowHelp,
       diagnosis, diagnose, copyDiagnosis, skippedText,
       addSubcategory, updateSubcategory, deleteSubcategory,
@@ -725,17 +756,17 @@ export default {
         <settings-section id="company" title="Company" :summary="summaries.company" :open="openSection === 'company'" :dirty="isDirty('company')" @toggle="toggleSection('company')">
           <div class="grid grid-cols-2 gap-4">
             <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">Company Name</label>
+              <label class="block text-sm font-medium text-gray-700 mb-1">Company name</label>
               <input v-model="settings.company_name" type="text" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
             </div>
             <div>
-              <label class="block text-sm font-medium text-gray-700 mb-1">Fiscal Year Start</label>
+              <label class="block text-sm font-medium text-gray-700 mb-1">Fiscal year start</label>
               <select v-model.number="settings.fiscal_year_start" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500">
                 <option v-for="(m, i) in months" :value="i + 1">{{ m }}</option>
               </select>
             </div>
             <div>
-              <label for="reporting-currency" class="block text-sm font-medium text-gray-700 mb-1">Reporting Currency</label>
+              <label for="reporting-currency" class="block text-sm font-medium text-gray-700 mb-1">Reporting currency</label>
               <select id="reporting-currency" v-model="settings.currency" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500">
                 <option v-for="c in CURRENCIES" :key="c" :value="c">{{ c }}</option>
               </select>
@@ -748,7 +779,7 @@ export default {
               <p v-if="closeWarning" class="text-xs text-amber-700 mt-1">{{ closeWarning }}</p>
             </div>
             <div>
-              <label for="pay-day" class="block text-sm font-medium text-gray-700 mb-1">Payroll Pay Day</label>
+              <label for="pay-day" class="block text-sm font-medium text-gray-700 mb-1">Payroll pay day</label>
               <select id="pay-day" v-model="settings.payroll_pay_day" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500">
                 <option :value="null">Last day of the month</option>
                 <option v-for="d in 28" :key="d" :value="d">Day {{ d }} of the month</option>
@@ -888,11 +919,13 @@ export default {
 
         <settings-section v-if="expCategories.length && (subcategories.length || newSub.category_id)" id="subcategories" title="Expense sub-categories" :summary="summaries.subcategories" :open="openSection === 'subcategories'" :saved="justSaved === 'subcategories'" @toggle="toggleSection('subcategories')">
           <p class="text-sm text-gray-500 mb-4">Group expenses inside each P&L category. Changes here are saved immediately. Click a name or a category to change it.</p>
+          <search-input v-if="subcategories.length > 8" v-model="subSearch" placeholder="Search sub-categories..." class="mb-4"/>
           <div class="space-y-5">
-            <div v-for="c in expCategories" :key="c.id">
+            <p v-if="subSearch.trim() && !shownSubCategories.length" class="text-sm text-gray-400">No sub-category matches this search.</p>
+            <div v-for="c in shownSubCategories" :key="c.id">
               <div class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1">{{ c.name }}</div>
               <div class="divide-y divide-gray-100 border border-gray-100 rounded-lg">
-                <div v-for="sc in subsOf(c.id)" :key="sc.id" class="flex items-center gap-3 px-3 py-1.5 text-sm">
+                <div v-for="sc in shownSubsOf(c.id)" :key="sc.id" class="flex items-center gap-3 px-3 py-1.5 text-sm">
                   <div class="flex-1 min-w-0"><inline-edit :value="sc.name" @save="v => updateSubcategory(sc, 'name', v)"/></div>
                   <span class="text-xs text-gray-400 whitespace-nowrap">{{ subUsage[sc.id] || 0 }} expense{{ (subUsage[sc.id] || 0) !== 1 ? 's' : '' }}</span>
                   <inline-edit :value="sc.category_id" :options="expCategoryOptions" display="Move" @save="v => updateSubcategory(sc, 'category_id', v)"/>
@@ -1051,8 +1084,8 @@ export default {
 
         <settings-section id="danger" title="Danger zone" :summary="summaries.danger" :open="openSection === 'danger'" danger @toggle="toggleSection('danger')">
           <div class="flex gap-3">
-            <button @click="showResetConfirm = true" class="px-4 py-2 text-sm text-red-600 border border-red-300 rounded-lg hover:bg-red-100 transition-colors">
-              Reset All Data
+            <button @click="doReset" class="px-4 py-2 text-sm text-red-600 border border-red-300 rounded-lg hover:bg-red-100 transition-colors">
+              Reset all data
             </button>
             <button @click="disconnect" class="px-4 py-2 text-sm text-red-600 border border-red-300 rounded-lg hover:bg-red-100 transition-colors">
               Disconnect
@@ -1060,28 +1093,14 @@ export default {
           </div>
         </settings-section>
 
-        <div v-if="leaveDialog" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50" @click.self="answerLeave('stay')">
-          <div class="bg-white rounded-xl p-6 w-full max-w-lg mx-4" role="dialog" aria-modal="true" aria-labelledby="leave-title">
-            <h3 id="leave-title" class="text-lg font-semibold text-gray-900 mb-2">Save your changes?</h3>
-            <p class="text-sm text-gray-600 mb-6">You changed the {{ leaveDialog.title }} settings without saving them.</p>
-            <div class="flex justify-end gap-3 flex-wrap">
-              <button @click="answerLeave('stay')" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Keep editing</button>
-              <button @click="answerLeave('discard')" class="px-4 py-2 text-sm text-red-600 border border-red-200 rounded-lg hover:bg-red-50">Discard changes</button>
-              <button @click="answerLeave('save')" :disabled="!!saving" class="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">{{ saving ? 'Saving...' : 'Save Settings' }}</button>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="showResetConfirm" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div class="bg-white rounded-xl p-6 max-w-sm mx-4">
-            <h3 class="text-lg font-semibold text-gray-900 mb-2">Confirm Reset</h3>
-            <p class="text-sm text-gray-600 mb-6">This will permanently delete all data and recreate the schema. This cannot be undone.</p>
-            <div class="flex justify-end gap-3">
-              <button @click="showResetConfirm = false" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
-              <button @click="doReset" class="px-4 py-2 text-sm bg-red-600 text-white rounded-lg hover:bg-red-700">Reset Everything</button>
-            </div>
-          </div>
-        </div>
+        <app-modal v-if="leaveDialog" title="Save your changes?" size="lg" :dismissable="!saving" @close="answerLeave('stay')">
+          <p class="text-sm text-gray-600">You changed the {{ leaveDialog.title }} settings without saving them.</p>
+          <template #footer>
+            <button @click="answerLeave('stay')" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Keep editing</button>
+            <button @click="answerLeave('discard')" class="px-4 py-2 text-sm text-red-600 border border-red-200 rounded-lg hover:bg-red-50">Discard changes</button>
+            <button @click="answerLeave('save')" :disabled="!!saving" class="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">{{ saving ? 'Saving...' : 'Save settings' }}</button>
+          </template>
+        </app-modal>
       </div>
     </div>
   `,

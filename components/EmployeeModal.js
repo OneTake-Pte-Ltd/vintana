@@ -118,9 +118,7 @@ export default {
     return { INPUT, NEW_DEPT, form, saving, currency, deptOptions, newDept, categoryNames, onDeptSelect, canEditChargeLabel, save, emit, employee: emp };
   },
   template: `
-  <div class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" @click.self="emit('close')" @keydown.esc="emit('close')">
-    <div class="bg-white rounded-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6" role="dialog" aria-modal="true">
-      <h3 class="text-lg font-semibold text-gray-900 mb-4">{{ employee ? 'Edit Employee' : 'Add Employee' }}</h3>
+  <app-modal :title="employee ? 'Edit employee' : 'Add employee'" size="lg" @close="emit('close')">
       <div class="space-y-4">
         <div class="grid grid-cols-2 gap-4">
           <div><label class="block text-xs font-medium text-gray-500 mb-1">Name *</label><input v-model="form.name" type="text" :class="INPUT"/></div>
@@ -144,12 +142,12 @@ export default {
           </div>
         </div>
         <div class="grid grid-cols-2 gap-4">
-          <div><label class="block text-xs font-medium text-gray-500 mb-1">Monthly Salary ({{ currency }}) *</label><input v-model="form.salary_eur" type="number" step="0.01" min="0" :class="INPUT"/></div>
+          <div><label class="block text-xs font-medium text-gray-500 mb-1">Monthly salary ({{ currency }}) *</label><input v-model="form.salary_eur" type="number" step="0.01" min="0" :class="INPUT"/></div>
           <div><label class="block text-xs font-medium text-gray-500 mb-1">Tax % (employer)</label><input v-model.number="form.tax_pct" type="number" step="0.1" min="0" :class="INPUT"/></div>
         </div>
         <div class="grid grid-cols-2 gap-4">
-          <div><label class="block text-xs font-medium text-gray-500 mb-1">Start Date *</label><month-picker v-model="form.start_date" block aria-label="Start date"/></div>
-          <div><label class="block text-xs font-medium text-gray-500 mb-1">End Date</label><month-picker v-model="form.end_date" block clearable placeholder="Still employed" aria-label="End date"/></div>
+          <div><label class="block text-xs font-medium text-gray-500 mb-1">Start date *</label><month-picker v-model="form.start_date" block aria-label="Start date"/></div>
+          <div><label class="block text-xs font-medium text-gray-500 mb-1">End date</label><month-picker v-model="form.end_date" block clearable placeholder="Still employed" aria-label="End date"/></div>
         </div>
         <div v-if="canEditChargeLabel">
           <label class="block text-xs font-medium text-gray-500 mb-1">Charge label</label>
@@ -158,12 +156,11 @@ export default {
         </div>
         <div><label class="block text-xs font-medium text-gray-500 mb-1">Notes</label><textarea v-model="form.notes" rows="2" :class="INPUT"></textarea></div>
       </div>
-      <div class="flex justify-end gap-3 mt-6">
+      <template #footer>
         <button @click="emit('close')" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
         <button @click="save" :disabled="saving" class="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50">
-          {{ saving ? 'Saving...' : employee ? 'Save Changes' : 'Add Employee' }}
+          {{ saving ? 'Saving...' : employee ? 'Save changes' : 'Add employee' }}
         </button>
-      </div>
-    </div>
-  </div>`,
+      </template>
+  </app-modal>`,
 };

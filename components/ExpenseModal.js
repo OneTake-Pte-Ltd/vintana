@@ -345,9 +345,8 @@ export default {
     };
   },
   template: `
-    <div class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 md:p-4" @click.self="emit('close')" @keydown.esc="emit('close')">
-      <div class="bg-white rounded-xl w-full max-w-2xl max-h-[95vh] md:max-h-[90vh] overflow-y-auto p-4 md:p-6" role="dialog" aria-modal="true">
-        <h2 class="text-lg font-semibold text-gray-900 mb-4">{{ editing ? 'Edit' : 'Add' }} Expense</h2>
+    <!-- While a new category or sub-category is typed, Escape (or a click outside) cancels that rather than closing the form -->
+    <app-modal :title="editing ? 'Edit expense' : 'Add expense'" size="2xl" @close="adding ? (adding = null) : emit('close')">
         <div v-if="loading && editing" class="text-gray-400 py-8 text-center">Loading...</div>
         <template v-else>
           <div class="grid grid-cols-2 gap-4">
@@ -364,7 +363,7 @@ export default {
               <input v-model="form.company" :class="INPUT"/>
             </div>
             <div>
-              <label class="block text-xs font-medium text-gray-500 mb-1">Charge Label</label>
+              <label class="block text-xs font-medium text-gray-500 mb-1">Charge label</label>
               <input v-model="form.charge_label" :class="INPUT" placeholder="As it appears on the bank statement"/>
             </div>
             <div>
@@ -417,11 +416,11 @@ export default {
               <p class="text-[11px] text-gray-400 mt-1">Charge dates are estimated from the monthly spend: a bigger budget means more frequent charges.</p>
             </div>
             <div v-else>
-              <label class="block text-xs font-medium text-gray-500 mb-1">Renewal Day</label>
+              <label class="block text-xs font-medium text-gray-500 mb-1">Renewal day</label>
               <input v-model.number="form.renewal_day" type="number" min="1" max="31" :class="INPUT"/>
             </div>
             <div>
-              <label class="block text-xs font-medium text-gray-500 mb-1">Entry Mode</label>
+              <label class="block text-xs font-medium text-gray-500 mb-1">Entry mode</label>
               <div class="flex gap-2 mt-1">
                 <button @click="form.entryMode = 'manual'" :class="['px-3 py-1.5 text-xs rounded-lg border', form.entryMode === 'manual' ? 'bg-indigo-50 border-indigo-300 text-indigo-700' : 'border-gray-200 text-gray-500']">Manual</button>
                 <button @click="form.entryMode = 'formula'" :class="['px-3 py-1.5 text-xs rounded-lg border', form.entryMode === 'formula' ? 'bg-indigo-50 border-indigo-300 text-indigo-700' : 'border-gray-200 text-gray-500']">Formula</button>
@@ -495,13 +494,13 @@ export default {
               <p v-if="anyOwnSchedule" class="text-[11px] text-gray-400 mt-2">Lines with their own schedule are billed on it, each with its own dates on the Cash Calendar. The expense's period is set to cover all its lines.</p>
             </div>
             <div>
-              <label class="block text-xs font-medium text-gray-500 mb-1">Start Month</label>
+              <label class="block text-xs font-medium text-gray-500 mb-1">Start month</label>
               <month-picker v-model="form.start_month" block aria-label="Start month"/>
               <p v-if="form.recurrence === 'annual' || form.recurrence === 'quarterly'" class="text-[11px] text-gray-400 mt-1">The month of the first charge; renewals follow every {{ form.recurrence === 'annual' ? '12' : '3' }} months.</p>
               <p v-else-if="form.recurrence === 'weekly'" class="text-[11px] text-gray-400 mt-1">With the renewal day, the date of the first charge; the next ones follow every 7 days.</p>
             </div>
             <div>
-              <label class="block text-xs font-medium text-gray-500 mb-1">End Month</label>
+              <label class="block text-xs font-medium text-gray-500 mb-1">End month</label>
               <month-picker v-model="form.end_month" block clearable placeholder="Ongoing" aria-label="End month"/>
             </div>
             <div class="col-span-2">
@@ -511,7 +510,7 @@ export default {
           </div>
 
           <div v-if="editing && form.entryMode === 'manual'" class="mt-4">
-            <label class="block text-xs font-medium text-gray-500 mb-2">Monthly Values (saved as you leave each cell)</label>
+            <label class="block text-xs font-medium text-gray-500 mb-2">Monthly values (saved as you leave each cell)</label>
             <div class="overflow-x-auto border border-gray-200 rounded-lg">
               <table class="text-xs">
                 <thead>
@@ -533,14 +532,13 @@ export default {
             </div>
           </div>
 
-          <div class="flex justify-end gap-3 mt-6">
-            <button @click="emit('close')" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
-            <button @click="save" :disabled="saving" class="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">
-              {{ saving ? 'Saving...' : (editing ? 'Update' : 'Create') }}
-            </button>
-          </div>
         </template>
-      </div>
-    </div>
+        <template #footer>
+          <button @click="emit('close')" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
+          <button @click="save" :disabled="saving || (loading && editing)" class="px-4 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50">
+            {{ saving ? 'Saving...' : (editing ? 'Update' : 'Create') }}
+          </button>
+        </template>
+    </app-modal>
   `,
 };
