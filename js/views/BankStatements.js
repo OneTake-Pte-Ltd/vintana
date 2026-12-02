@@ -793,7 +793,7 @@ export default {
                       <option v-for="f in planned" :key="f.id" :value="String(f.id)">Mark planned "{{ f.name }}" ({{ monthLabelFull(f.month) }}, {{ formatCents(f.amount) }}) as received</option>
                     </select>
                   </div>
-                  <span v-else class="text-gray-400 text-xs">{{ r.kind === 'transfer' ? 'Not counted: money stays in the company' : r.kind === 'ignore' ? 'Not counted' : 'Counted in Cash Flow' }}</span>
+                  <span v-else class="text-gray-400 text-xs">{{ r.kind === 'transfer' ? 'Not counted: money stays in the company' : r.kind === 'ignore' ? 'Not counted' : 'Counted in Cashflow' }}</span>
                 </td>
               </tr>
               <tr v-if="!rowsShown.length"><td colspan="5" class="px-3 py-6 text-center text-gray-400">{{ filter === 'decide' ? 'The model was sure about every line. Look through "All lines" if you want, then save.' : 'No lines on this statement.' }}</td></tr>

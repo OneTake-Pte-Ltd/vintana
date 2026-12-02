@@ -6,6 +6,7 @@ import {
 import { subcategoryOptions, respreadExpense, applyExpensePeriod } from '../js/expenses.js';
 import { formulaContexts, variablesOf, loadBudgetLines, saveBudgetLines, recomputeComputedExpenses, hasOwnSchedule } from '../js/budget.js';
 import { evalFormulaExact, formulaProblem } from '../js/formula.js';
+import { loadCards, paidByValue, paidByOptions, setPaidBy } from '../js/cards.js';
 
 const INPUT = 'w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500';
 
@@ -29,6 +30,7 @@ export default {
     const scenarioId = computed(() => props.scenarioId ?? selectedScenarioId.value);
     const dateRange = inject('dateRange');
     const toast = inject('toast');
+    const reloadCards = inject('reloadCards', () => {});
 
     const loading = ref(true);
     const saving = ref(false);
@@ -42,7 +44,7 @@ export default {
       formula: '', entryMode: 'manual', amount: '',
       // A new expense starts this month, renewing on today's date
       recurrence: 'monthly', renewal_day: new Date().getDate(), billing_threshold: '',
-      start_month: currentMonth(), end_month: '', notes: '',
+      start_month: currentMonth(), end_month: '', notes: '', paid_by: 'none',
       ...(props.prefill || {}),
     });
     const form = ref(blankForm());
@@ -163,6 +165,11 @@ export default {
       .then(c => { formulaCtx.value = c[currentMonth()] || {}; }).catch(() => { formulaCtx.value = null; });
 
     const baseScenarioId = getBaseScenarioId;
+    // Payment cards for "Paid by" (none on a database a read-only token can't upgrade)
+    const cards = ref([]);
+    let originalCardId = null;
+    loadCards().then(c => { cards.value = c; }).catch(() => { cards.value = []; });
+    const paidByChoices = computed(() => paidByOptions(cards.value, form.value.category_id, originalCardId));
     // Amount, recurrence and period as loaded, to tell whether the forecast needs rewriting on save
     let original = null;
 
@@ -189,8 +196,10 @@ export default {
           recurrence: item.recurrence, renewal_day: item.renewal_day,
           billing_threshold: item.billing_threshold ? (item.billing_threshold / 100).toFixed(2) : '',
           start_month: item.start_month || '', end_month: item.end_month || '',
-          notes: item.notes || '',
+          notes: item.notes || '', paid_by: paidByValue(item),
         };
+        original.paid_by = form.value.paid_by;
+        originalCardId = item.card_id || null;
         original.amount = form.value.amount;
         const lines = (await loadBudgetLines())[props.itemId] || [];
         budgetLines.value = lines.map(l => ({ ...blankLine(), name: l.name, kind: l.formula ? 'formula' : 'amount',
@@ -243,6 +252,7 @@ export default {
         if (p) { toast(p, 'error'); return; }
       }
       saving.value = true;
+      let createdId = null;
       try {
         const formulaVal = f.entryMode === 'formula' ? f.formula : null;
         const sub = f.subcategory_id || null;
@@ -281,6 +291,7 @@ export default {
             [f.name, f.alias, f.company || null, f.charge_label || null, f.category_id,
              formulaVal, f.recurrence, f.renewal_day || null, f.start_month || null, f.end_month || null, f.notes || null]);
           const itemId = res.lastInsertRowid;
+          createdId = itemId;
           if (itemId) emit('created', itemId);
           if (itemId && sub) await execute('UPDATE expense_items SET subcategory_id=? WHERE id=?', [sub, itemId]);
           if (itemId && thresholdCents(f)) await execute('UPDATE expense_items SET billing_threshold=? WHERE id=?', [thresholdCents(f), itemId]);
@@ -296,6 +307,13 @@ export default {
                 [itemId, scenarioId.value, v.month, v.amount]);
             }
           }
+        }
+        // The card that pays it, when it changed (a new expense: when one was chosen)
+        const payId = editing.value ? props.itemId : createdId;
+        if (payId && cards.value.length && f.paid_by !== (editing.value ? original?.paid_by : 'none')) {
+          const deleted = await setPaidBy([payId], f.paid_by);
+          reloadCards();
+          if (deleted.length) toast(`${deleted.join(', ')} had nothing left on it and was deleted`, 'success');
         }
         toast(editing.value ? 'Expense updated' : 'Expense created', 'success');
         emit('saved');
@@ -319,6 +337,7 @@ export default {
     };
 
     return {
+      cards, paidByChoices,
       INPUT, loading, saving, editing, form, cats, NEW, adding, newName, startAdding, onCategorySelect, onSubcategorySelect, addLookup, editValues, months, subOptions, hasSubcategories, formatCents,
       formulaCtx, formulaVars, budgetLines, budgetTotal, lineNow, lineProblem, showProblems, addLine, removeLine, evalNow, formulaCheck,
       ownSchedule, anyOwnSchedule, budgetMonthly,
@@ -373,6 +392,13 @@ export default {
                 <button type="button" @click="addLookup" :disabled="!newName.trim()" class="px-3 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-40">Add</button>
                 <button type="button" @click="adding = null" class="px-3 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50 bg-white">Cancel</button>
               </div>
+            </div>
+            <div v-if="cards.length" class="col-span-2">
+              <label class="block text-xs font-medium text-gray-500 mb-1">Paid by</label>
+              <select v-model="form.paid_by" :class="INPUT" aria-label="Paid by">
+                <option v-for="o in paidByChoices" :key="o.value" :value="o.value">{{ o.label }}</option>
+              </select>
+              <p class="text-[11px] text-gray-400 mt-1">★ The card linked to this category.</p>
             </div>
             <div>
               <label class="block text-xs font-medium text-gray-500 mb-1">Recurrence</label>

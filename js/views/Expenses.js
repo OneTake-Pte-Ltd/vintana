@@ -6,6 +6,7 @@ import {
   loadCategoryLookups, categoryOptions, subcategoryOptions, RECURRENCE_OPTIONS, recurrenceLabel, updateExpenseField, mergeExpenses,
 } from '../expenses.js';
 import ExpenseModal from '../../components/ExpenseModal.js';
+import { loadCards, paidByValue, paidByLabel, paidByOptions, setPaidBy, categoryMismatch } from '../cards.js';
 import { loadScenarioEmployees, employeeCost, isEmployedIn, payrollCategory } from '../payroll.js';
 import { donutConfig, trendConfig, stackedConfig, persistentRef, EXPANDED_LEGEND } from '../miniCharts.js';
 
@@ -18,6 +19,7 @@ export default {
     const dateRange = inject('dateRange');
     const settings = inject('settings');
     const toast = inject('toast');
+    const reloadCards = inject('reloadCards');
 
     const items = ref([]);
     const categories = ref([]);
@@ -57,6 +59,26 @@ export default {
     });
 
     // --- Data loading ---
+    // Payment cards, for the Card column (none on a database a read-only token can't upgrade)
+    const cards = ref([]);
+    const loadCardList = async () => { try { cards.value = await loadCards(); } catch { cards.value = []; } };
+    const cardLabel = row => paidByLabel(cards.value, row);
+    const cardOf = row => (row.card_id && cards.value.find(c => c.id === row.card_id)) || null;
+    const cardOptionsFor = row => paidByOptions(cards.value, row.category_id, row.card_id);
+    const cardMismatch = row => categoryMismatch(cards.value.find(c => c.id === row.card_id), row.category_id);
+    const saveCard = async (row, value) => {
+      try {
+        const deleted = await setPaidBy([row.id], value || 'none');
+        row.card_id = value && value.startsWith('card:') ? Number(value.slice(5)) : null;
+        row.not_by_card = value === 'exclude' ? 1 : 0;
+        if (deleted.length) { await Promise.all([loadCardList(), loadItems()]); }
+        reloadCards();
+        toast(deleted.length ? `Saved. ${deleted.join(', ')} had nothing left on it and was deleted.` : 'Saved', 'success');
+      } catch (e) {
+        toast('Save failed: ' + e.message, 'error');
+      }
+    };
+
     const loadCategories = async () => {
       const lookups = await loadCategoryLookups();
       categories.value = lookups.categories;
@@ -128,7 +150,7 @@ export default {
     };
 
     const load = async () => {
-      await Promise.all([loadCategories(), loadItems(), loadEmployees(), loadMonthly()]);
+      await Promise.all([loadCategories(), loadItems(), loadEmployees(), loadMonthly(), loadCardList()]);
     };
     onMounted(load);
     watch([scenarioId, dateRange], load, { deep: true });
@@ -153,6 +175,7 @@ export default {
       renewal: r => r.renewal_day,
       recurrence: r => ({ weekly: 0, threshold: 0.5, monthly: 1, quarterly: 2, annual: 3, one_time: 4 }[r.recurrence] || 9),
       period: r => r.start_month || '',
+      card: r => cardLabel(r).toLowerCase(),
     };
     const toggleSort = (col) => {
       if (sortCol.value === col) sortAsc.value = !sortAsc.value;
@@ -194,6 +217,7 @@ export default {
       { key: 'renewal', label: 'Renewal', align: 'left' },
       { key: 'recurrence', label: 'Recurrence', align: 'left' },
       { key: 'period', label: 'Period', align: 'left' },
+      { key: 'card', label: 'Card', align: 'left' },
     ];
 
     // --- KPI cards ---
@@ -365,6 +389,7 @@ export default {
       modalOpen, modalItemId, months, deleteTarget, load,
       includePayroll, currentPayroll, monthlyTotal, categoryDonut, categoryBreakdown, filteredTotal, expensesTrend, trendMode, EXPANDED_LEGEND,
       showAll, hiddenCount, columns, sortCol, sortAsc, toggleSort,
+      cardLabel, cardOf, cardOptionsFor, cardMismatch, saveCard, paidByValue,
       openAdd, openEdit, confirmDelete, saveField, catOptions, subOptionsFor, subName, hasSubcategories,
       RECURRENCE_OPTIONS, recurrenceLabel, formatCents, monthLabel, ordinalDay, weeklyDay,
     };
@@ -511,6 +536,18 @@ export default {
                   <template v-if="row.start_month"> – </template>
                   {{ row.end_month ? monthLabel(row.end_month) : 'Ongoing' }}
                 </td>
+                <td class="px-4 py-3 text-gray-600 whitespace-nowrap">
+                  <span class="inline-flex items-center gap-1.5">
+                    <inline-edit :value="paidByValue(row)" :options="cardOptionsFor(row)" display="-" @save="v => saveCard(row, v)">
+                      <span v-if="row.not_by_card" class="text-gray-400">Not by card</span>
+                      <span v-else-if="cardOf(row)">{{ cardOf(row).name }} <span class="text-xs text-gray-400 font-mono">{{ cardOf(row).last4 }}</span></span>
+                      <span v-else class="text-gray-300">No card</span>
+                    </inline-edit>
+                    <span v-if="cardMismatch(row)" class="text-amber-500" title="This card is linked to other categories" role="img" aria-label="This card is linked to other categories">
+                      <i data-lucide="alert-triangle" class="w-3.5 h-3.5"></i>
+                    </span>
+                  </span>
+                </td>
                 <td class="px-4 py-3 text-right">
                   <button @click.stop="openEdit(row)" class="text-indigo-600 hover:text-indigo-800 text-xs mr-2">Edit</button>
                   <button @click.stop="deleteTarget = row" class="text-red-500 hover:text-red-700 text-xs">Delete</button>
@@ -528,14 +565,14 @@ export default {
                   <td class="px-4 py-2 text-gray-400">
                     {{ l.start_month ? monthLabel(l.start_month) : '' }}<template v-if="l.start_month"> – </template>{{ l.recurrence === 'one_time' ? '' : (l.end_month ? monthLabel(l.end_month) : 'Ongoing') }}
                   </td>
-                  <td></td>
+                  <td></td><td></td>
                 </template>
-                <td v-else colspan="4"></td>
+                <td v-else colspan="5"></td>
               </tr>
               </template>
               </template>
               <tr v-if="!filtered.length">
-                <td colspan="8" class="px-4 py-8 text-center text-gray-400">No expenses found</td>
+                <td colspan="9" class="px-4 py-8 text-center text-gray-400">No expenses found</td>
               </tr>
             </tbody>
             <tfoot v-if="filtered.length">
@@ -544,7 +581,7 @@ export default {
                   Total <span class="font-normal text-gray-500">({{ filtered.length }} expense{{ filtered.length !== 1 ? 's' : '' }} shown)</span>
                 </td>
                 <td class="px-4 py-3 text-right text-base font-bold text-gray-900 tabular-nums whitespace-nowrap">{{ formatCents(filteredTotal) }}</td>
-                <td colspan="4"></td>
+                <td colspan="5"></td>
               </tr>
             </tfoot>
           </table>

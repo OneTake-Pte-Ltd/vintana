@@ -5,6 +5,7 @@ import { autoSync } from './profitwell.js';
 import { autoSyncSubscriptions } from './subscriptions.js';
 import { recomputeDaily, recomputeComputedExpenses } from './budget.js';
 import { recordRunwayIfMissing } from './runwayHistory.js';
+import { loadCards, expiryReminder, cardsNeedingReplacement } from './cards.js';
 
 import Sidebar from '../components/Sidebar.js';
 import KpiCard from '../components/KpiCard.js';
@@ -28,6 +29,7 @@ import ScenariosView from './views/Scenarios.js';
 import CashCalendarView from './views/CashCalendar.js';
 import FundingView from './views/Funding.js';
 import BankStatementsView from './views/BankStatements.js';
+import CardsView from './views/Cards.js';
 import AssistantPanel from '../components/AssistantPanel.js';
 import InlineEdit from '../components/InlineEdit.js';
 import SettingsView from './views/Settings.js';
@@ -44,6 +46,7 @@ const routes = [
   { path: '/cashflow', component: CashFlowView },
   { path: '/funding', component: FundingView },
   { path: '/statements', component: BankStatementsView },
+  { path: '/cards', component: CardsView },
   { path: '/scenarios', component: ScenariosView },
   { path: '/settings', component: SettingsView },
 ];
@@ -127,6 +130,14 @@ const app = Vue.createApp({
       return `${monthLabelFull(last)} is not closed yet. Import its bank statements for every account, then set "Last closed month of Actuals" to ${monthLabelFull(last)}.`;
     });
 
+    // Payment cards, for the expiry reminder and the badge on the Cards menu item
+    const cards = ref([]);
+    const reloadCards = async () => {
+      try { cards.value = await loadCards(); } catch { cards.value = []; } // tables not created yet
+    };
+    const cardReminder = computed(() => expiryReminder(cards.value));
+    const cardAlerts = computed(() => cardsNeedingReplacement(cards.value).length);
+
     const toast = (message, type = 'success') => {
       const id = ++toastCounter;
       toasts.value.push({ id, message, type });
@@ -164,6 +175,7 @@ const app = Vue.createApp({
     provide('loadScenarios', loadScenarios);
     provide('loadSettings', loadSettings);
     provide('mrrVersion', mrrVersion);
+    provide('reloadCards', reloadCards);
 
     const loadAppData = async () => {
       try {
@@ -174,6 +186,7 @@ const app = Vue.createApp({
           await ensureSchemaUpgrades().catch(() => {});
           await Promise.all([loadScenarios(), loadSettings()]);
         }
+        reloadCards();
         // ProfitWell is re-read in full once a month, from the 1st. Runs in the background; pages that show MRR
         // reload when it finishes.
         // Formula and budget-line expenses follow customers and months: recomputed after a sync, else once a day
@@ -209,7 +222,7 @@ const app = Vue.createApp({
       if (window.lucide) lucide.createIcons();
     });
 
-    watch([scenarioId, () => dateRange.value.start, () => dateRange.value.end, isMobile, mobileNavOpen], async () => {
+    watch([scenarioId, () => dateRange.value.start, () => dateRange.value.end, isMobile, mobileNavOpen, cardReminder, cardAlerts], async () => {
       await nextTick();
       if (window.lucide) lucide.createIcons();
     });
@@ -217,6 +230,7 @@ const app = Vue.createApp({
     return {
       sidebarCollapsed, isMobile, mobileNavOpen, scenarioId, scenarios, settings,
       dateRange, rangeIsCustom, setRange, resetRange, isLoggedIn, companyName, closeReminder, toasts, toast,
+      cardReminder, cardAlerts,
     };
   },
 });
