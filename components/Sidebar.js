@@ -155,7 +155,7 @@ export default {
                 <router-link
                   v-for="c in item.children" :key="c.path" :to="c.path"
                   :class="[
-                    'flex items-center gap-2 ml-10 mr-2 pl-3 pr-3 py-1.5 rounded-lg text-sm transition-colors',
+                    'flex items-center gap-2 ml-11 mr-2 pl-3 pr-3 py-1.5 rounded-lg text-sm transition-colors',
                     isActive(c.path) ? 'bg-indigo-600/20 text-indigo-300' : 'text-gray-400 hover:bg-gray-800 hover:text-gray-200'
                   ]"
                 >

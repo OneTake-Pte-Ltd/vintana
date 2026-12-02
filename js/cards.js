@@ -143,3 +143,35 @@ export const suggestedCard = (cards, categoryId) =>
 // The card is meant for other categories than the expense's
 export const categoryMismatch = (card, categoryId) =>
   !!card && card.category_ids.length > 0 && !card.category_ids.includes(categoryId);
+
+// --- "Paid by", one value per expense: 'none' (no card yet), 'exclude' (not paid by card) or 'card:<id>' ---
+export const paidByValue = e => (e.not_by_card ? 'exclude' : e.card_id ? `card:${e.card_id}` : 'none');
+
+export function paidByLabel(cards, e) {
+  if (e.not_by_card) return 'Not paid by card';
+  const c = e.card_id && cards.find(x => x.id === e.card_id);
+  return c ? `${c.name} •••• ${c.last4}` : '';
+}
+
+// Choices for an expense: the card linked to its category first (★), then the other cards in use. A replaced card is
+// offered only to the expenses still on it.
+export function paidByOptions(cards, categoryId, currentCardId = null) {
+  const s = suggestedCard(cards, categoryId);
+  const list = cards.filter(c => !c.replaced_by || c.id === currentCardId);
+  const ordered = s ? [s, ...list.filter(c => c.id !== s.id)] : list;
+  return [
+    { value: 'none', label: 'No card yet' },
+    ...ordered.map(c => ({
+      value: `card:${c.id}`,
+      label: `${c.name} •••• ${c.last4}${s && c.id === s.id ? ' ★' : ''}${c.replaced_by ? ' (replaced)' : ''}`,
+    })),
+    { value: 'exclude', label: 'Not paid by card' },
+  ];
+}
+
+// Saves a "Paid by" value on expenses. Returns the names of replaced cards deleted as a result.
+export async function setPaidBy(ids, value) {
+  if (value === 'exclude') return setNotByCard(ids, true);
+  if (value && value.startsWith('card:')) return moveExpenses(ids, Number(value.slice(5)));
+  return moveExpenses(ids, null);
+}

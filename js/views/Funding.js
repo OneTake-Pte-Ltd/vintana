@@ -151,7 +151,7 @@ export default {
 
     <div class="bg-white rounded-xl border border-gray-200 p-5">
       <h2 class="text-sm font-semibold text-gray-700 mb-1">Funding events</h2>
-      <p class="text-xs text-gray-400 mb-4">Cash Flow counts them in the cash balance and the runway. Received funding is marked from the bank statements and applies to every scenario.</p>
+      <p class="text-xs text-gray-400 mb-4">Cashflow counts them in the cash balance and the runway. Received funding is marked from the bank statements and applies to every scenario.</p>
       <div v-if="events.length" class="overflow-x-auto">
         <table class="w-full text-sm whitespace-nowrap">
           <thead>

@@ -308,7 +308,7 @@ export default {
   },
   template: `
 <div class="max-w-7xl mx-auto">
-  <h1 class="text-2xl font-bold text-gray-900 mb-6">Cash Flow</h1>
+  <h1 class="text-2xl font-bold text-gray-900 mb-6">Cashflow</h1>
   <div v-if="loading" class="text-gray-400 py-12 text-center">Loading...</div>
   <div v-else class="space-y-6">
 
@@ -345,7 +345,7 @@ export default {
 
     <!-- Waterfall Table -->
     <div class="bg-white rounded-xl border border-gray-200">
-      <h2 class="text-sm font-semibold text-gray-700 px-5 pt-5 mb-3">Cash Flow Waterfall</h2>
+      <h2 class="text-sm font-semibold text-gray-700 px-5 pt-5 mb-3">Cashflow Waterfall</h2>
       <div class="overflow-x-auto">
         <table class="w-full text-xs whitespace-nowrap">
           <thead>
@@ -387,7 +387,7 @@ export default {
               <td v-for="r in waterfall" :key="r.month" class="text-right py-2 px-3 text-gray-500">{{ r.unexplained ? formatCents(r.unexplained) : '' }}</td>
             </tr>
             <tr class="border-b border-gray-200 bg-gray-50 font-semibold">
-              <td class="py-2.5 px-4 text-gray-900 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-gray-50 z-10">Net Cash Flow</td>
+              <td class="py-2.5 px-4 text-gray-900 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-gray-50 z-10">Net Cashflow</td>
               <td v-for="r in waterfall" :key="r.month" class="text-right py-2.5 px-3" :class="r.net >= 0 ? 'text-emerald-700' : 'text-red-700'">{{ formatCents(r.net) }}</td>
             </tr>
             <tr class="font-bold">

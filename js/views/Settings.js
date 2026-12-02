@@ -766,8 +766,8 @@ export default {
         <settings-section id="platforms" title="Subscription platforms" :summary="summaries.platforms" :open="openSection === 'platforms'" :dirty="isDirty('platforms')" @toggle="toggleSection('platforms')">
           <p class="text-sm text-gray-500 mb-4">
             Vintana reads the active subscriptions and recent sales of Paddle, Hotmart and Airwallex once a day, then projects when each
-            platform pays OneTake: the Cash Calendar, the runway and the Cash Flow forecast use these settlements. Amounts exclude VAT.
-            Churn rates are set per scenario on the Cash Flow page.
+            platform pays OneTake: the Cash Calendar, the runway and the Cashflow forecast use these settlements. Amounts exclude VAT.
+            Churn rates are set per scenario on the Cashflow page.
           </p>
           <div class="flex items-center justify-between gap-3 flex-wrap rounded-lg border border-gray-100 bg-gray-50 px-3 py-3 text-sm mb-6">
             <div class="space-y-1">
@@ -874,7 +874,7 @@ export default {
               <button @click="refreshLive" :disabled="liveRefreshing" class="px-3 py-1.5 text-xs rounded-md bg-white border border-gray-200 hover:bg-gray-100 disabled:opacity-50">{{ liveRefreshing ? 'Refreshing...' : 'Refresh now' }}</button>
             </div>
             <p v-if="liveError" class="text-xs text-red-600 mt-2">{{ liveError }}</p>
-            <p class="text-xs text-gray-500 mt-2">Today's balances from Wise and Airwallex replace the last month-end balance for cash and runway (homepage, Cash Flow). An account whose bank name contains "Wise" or "Airwallex" is matched by currency; click "Live" under an account to choose another balance or none. To connect them, add these secrets to the relay (Bunny): <code>WISE_API_TOKEN</code> (a read-only API token from Wise), and <code>AIRWALLEX_CLIENT_ID</code> with <code>AIRWALLEX_API_KEY</code> (a key restricted to reading balances).</p>
+            <p class="text-xs text-gray-500 mt-2">Today's balances from Wise and Airwallex replace the last month-end balance for cash and runway (homepage, Cashflow). An account whose bank name contains "Wise" or "Airwallex" is matched by currency; click "Live" under an account to choose another balance or none. To connect them, add these secrets to the relay (Bunny): <code>WISE_API_TOKEN</code> (a read-only API token from Wise), and <code>AIRWALLEX_CLIENT_ID</code> with <code>AIRWALLEX_API_KEY</code> (a key restricted to reading balances).</p>
           </div>
           <form @submit.prevent="addAccount" class="flex items-center gap-3 mt-4 flex-wrap">
             <input v-model="newAccount.bank_name" placeholder="Bank (e.g. DBS)" aria-label="Bank name" class="flex-1 min-w-[8rem] px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
