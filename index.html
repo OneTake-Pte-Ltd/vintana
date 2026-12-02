@@ -10,8 +10,8 @@
   <script src="tailwind.config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/vue-router@4.5.0/dist/vue-router.global.prod.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/lucide@latest/dist/umd/lucide.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/lucide@1.74.0/dist/umd/lucide.min.js"></script>
   <link rel="stylesheet" href="css/app.css" />
 </head>
 <body class="bg-gray-50 text-gray-900">
@@ -66,6 +66,13 @@
         </main>
       </div>
       <assistant-panel></assistant-panel>
+      <app-modal v-if="confirmState" :title="confirmState.title" size="sm" @close="answerConfirm(false)">
+        <p v-if="confirmState.message" class="text-sm text-gray-600 whitespace-pre-line">{{ confirmState.message }}</p>
+        <template #footer>
+          <button @click="answerConfirm(false)" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Cancel</button>
+          <button @click="answerConfirm(true)" :class="['px-4 py-2 text-sm text-white rounded-lg', confirmState.danger ? 'bg-red-600 hover:bg-red-700' : 'bg-indigo-600 hover:bg-indigo-700']">{{ confirmState.confirmLabel }}</button>
+        </template>
+      </app-modal>
       <div class="fixed bottom-20 right-4 z-50 space-y-2">
         <transition-group name="toast">
           <div
