@@ -146,7 +146,7 @@ export default {
 
     <div class="bg-white rounded-xl border border-gray-200 p-5">
       <h2 class="text-sm font-semibold text-gray-700 mb-4">Funding received per month <span class="font-normal text-gray-400">received and planned</span></h2>
-      <div style="height: 260px"><canvas ref="chartRef" role="img" aria-label="Funding per month, received and planned"></canvas></div>
+      <chart-frame height="260px" title="Funding received per month"><canvas ref="chartRef" role="img" aria-label="Funding per month, received and planned"></canvas></chart-frame>
     </div>
 
     <div class="bg-white rounded-xl border border-gray-200 p-5">

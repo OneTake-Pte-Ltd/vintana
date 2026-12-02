@@ -348,7 +348,7 @@ export default {
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <div class="bg-white rounded-xl border border-gray-200 p-5">
         <h2 class="text-sm font-semibold text-gray-700 mb-4">Path to profitability <span class="font-normal text-gray-400">MRR vs expenses incl. payroll</span></h2>
-        <div style="height:280px"><canvas ref="mrrCanvasRef" role="img" aria-label="MRR and expenses including payroll by month; the gap is shaded red where expenses are higher and green where MRR is higher"></canvas></div>
+        <chart-frame height="280px" title="Path to profitability: MRR vs expenses incl. payroll"><canvas ref="mrrCanvasRef" role="img" aria-label="MRR and expenses including payroll by month; the gap is shaded red where expenses are higher and green where MRR is higher"></canvas></chart-frame>
         <p v-if="!hasMrr" class="text-xs text-gray-400 text-center mt-2">No MRR for this period. Sync ProfitWell in Settings.</p>
       </div>
       <div class="bg-white rounded-xl border border-gray-200 p-5">
@@ -356,7 +356,7 @@ export default {
           <span v-if="marginNow" class="font-normal text-gray-400">{{ marginNow.pct.toFixed(1) }}% in {{ monthLabel(marginNow.month) }} · MRR minus COGS (incl. COGS payroll)</span>
           <span v-else class="font-normal text-gray-400">MRR minus COGS (incl. COGS payroll)</span>
         </h2>
-        <div style="height:280px"><canvas ref="marginCanvasRef" role="img" aria-label="Gross margin by month, in percent"></canvas></div>
+        <chart-frame height="280px" title="Gross margin"><canvas ref="marginCanvasRef" role="img" aria-label="Gross margin by month, in percent"></canvas></chart-frame>
         <p v-if="!hasMrr" class="text-xs text-gray-400 text-center mt-2">Gross margin needs MRR. Sync ProfitWell in Settings.</p>
       </div>
     </div>
@@ -383,13 +383,13 @@ export default {
         </div>
         <div class="mt-5 pt-4 border-t border-gray-100">
           <h3 class="text-xs font-medium text-gray-500 mb-2">Runway over time <span class="font-normal text-gray-400">base scenario, last {{ HISTORY_DAYS }} days</span></h3>
-          <div v-if="runwayHistory.length > 1" style="height:140px"><canvas ref="runwayCanvasRef" role="img" aria-label="Runway in days, one point per day, over the last 90 days"></canvas></div>
+          <chart-frame v-if="runwayHistory.length > 1" height="140px" title="Runway over time, base scenario"><canvas ref="runwayCanvasRef" role="img" aria-label="Runway in days, one point per day, over the last 90 days"></canvas></chart-frame>
           <p v-else class="text-xs text-gray-400">Runway is recorded once a day when Vintana is opened; the chart appears from the second day.</p>
         </div>
       </div>
       <div class="bg-white rounded-xl border border-gray-200 p-5">
         <h2 class="text-sm font-semibold text-gray-700 mb-3">Expenses by Category <span class="font-normal text-gray-400">this month</span></h2>
-        <div style="height:200px"><canvas ref="expenseCanvasRef"></canvas></div>
+        <chart-frame height="200px" title="Expenses by category, this month"><canvas ref="expenseCanvasRef"></canvas></chart-frame>
         <p v-if="expensesByCat.length === 0" class="text-sm text-gray-400 text-center py-8">No expense data for this month</p>
       </div>
     </div>

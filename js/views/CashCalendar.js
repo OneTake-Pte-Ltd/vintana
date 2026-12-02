@@ -336,7 +336,7 @@ export default {
         <div v-if="payoutsSynced" class="bg-white rounded-xl border border-gray-200 p-5">
           <h2 class="text-sm font-semibold text-gray-700 mb-1">Projected settlements <span class="font-normal text-gray-400">next {{ CHART_MONTHS }} months, by platform</span></h2>
           <p class="text-xs text-gray-400 mb-4">What Paddle, Hotmart and Airwallex are expected to pay into the bank each month, after fees and churn: {{ formatCents(chartTotal) }} in total. This month includes the settlements already received since the 1st.</p>
-          <div style="height: 280px"><canvas ref="chartRef" role="img" aria-label="Projected settlements per month for the next 12 months, stacked by platform: Paddle, Hotmart and Airwallex"></canvas></div>
+          <chart-frame height="280px" :title="'Projected settlements, next ' + CHART_MONTHS + ' months, by platform'"><canvas ref="chartRef" role="img" aria-label="Projected settlements per month for the next 12 months, stacked by platform: Paddle, Hotmart and Airwallex"></canvas></chart-frame>
         </div>
 
         <div class="bg-white rounded-xl border border-gray-200 overflow-x-auto">
