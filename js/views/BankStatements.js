@@ -803,7 +803,7 @@ export default {
                       </select>
                       <label v-if="r.newProvider.recurrence === 'threshold'" class="col-span-2 flex items-center gap-2 text-xs text-gray-500">
                         Billed each time spend reaches
-                        <input v-model="r.newProvider.billing_threshold" type="number" step="0.01" min="0" :class="INPUT + ' w-28'" aria-label="Billing threshold"/>
+                        <input v-model="r.newProvider.billing_threshold" v-amount type="number" step="0.01" min="0" :class="INPUT + ' w-28'" aria-label="Billing threshold"/>
                       </label>
                       <button type="button" @click="createExpense(r)" class="col-span-2 text-left text-xs text-indigo-600 hover:text-indigo-800">
                         Create now, with start and end months and more options...

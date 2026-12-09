@@ -13,6 +13,7 @@ import {
 import { downloadCsv } from '../csv.js';
 import { cachedLiveBalances, loadLiveBalances, matchLiveBalances, liveBalanceLabel, LIVE_SOURCES } from '../liveBalances.js';
 import ProductsSettings from '../../components/ProductsSettings.js';
+import { confidential, MASK, formatCount } from '../confidential.js';
 
 // One collapsible block of the Settings page. The header shows a summary while it is closed.
 const SettingsSection = {
@@ -555,7 +556,7 @@ export default {
       const t = liveRows.value.reduce((m, r) => (!m || r.fetched_at > m ? r.fetched_at : m), null);
       return t ? new Date(t).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
     });
-    const fmtLive = b => `${liveBalanceLabel(b)}: ${(b.amount / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const fmtLive = b => `${liveBalanceLabel(b)}: ${confidential.value ? MASK : (b.amount / 100).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     // Choices for an account: automatic (saying what it matched), each fetched balance, or none
     const liveOptions = a => [
       { value: '', label: a.live_source ? 'Automatic' : `Automatic${liveMatched.value[a.id] ? ': ' + fmtLive(liveMatched.value[a.id]) : ' (no match)'}` },
@@ -726,6 +727,7 @@ export default {
     };
 
     return {
+      formatCount,
       settings, loading, saving, months, categories,
       isDirty, dirtySection, discard, saveSection, leaveDialog, answerLeave,
       openSection, toggleSection, justSaved, summaries, productsSaved,
@@ -807,7 +809,7 @@ export default {
                 <template v-if="platformHealth && !platformHealth[p]"> not set up in the relay</template>
                 <template v-else-if="platformState[p] && platformState[p].configured">
                   {{ (platformCounts[p] || {}).subs || 0 }} active subscriptions ({{ (platformCounts[p] || {}).priced || 0 }} with a known amount),
-                  {{ (platformCounts[p] || {}).charges || 0 }} recent sales<template v-if="platformState[p].at">, synced {{ new Date(platformState[p].at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) }}</template>
+                  {{ formatCount((platformCounts[p] || {}).charges || 0) }} recent sales<template v-if="platformState[p].at">, synced {{ new Date(platformState[p].at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) }}</template>
                 </template>
                 <template v-else> not synced yet</template>
                 <span v-if="platformState[p] && platformState[p].received !== undefined" class="block text-gray-500">
@@ -858,7 +860,7 @@ export default {
                 <input type="number" min="0" max="100" step="0.1" v-model.number="platformForm[p].pct" :aria-label="PLATFORM_LABELS[p] + ': fee in percent'"
                   class="w-20 mx-1 px-2 py-0.5 text-sm text-right border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
                 % of each sale excl. VAT, plus
-                <input type="number" min="0" max="100" step="0.01" v-model.number="platformForm[p].fixed" :aria-label="PLATFORM_LABELS[p] + ': fixed fee per sale in EUR'"
+                <input type="number" min="0" max="100" step="0.01" v-model.number="platformForm[p].fixed" v-amount :aria-label="PLATFORM_LABELS[p] + ': fixed fee per sale in EUR'"
                   class="w-20 mx-1 px-2 py-0.5 text-sm text-right border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
                 EUR per sale.
               </p>

@@ -3,6 +3,7 @@ import { getBaseScenarioId } from './schema.js';
 import { employeeCost, isPaidIn, workMonthOf, payrollCategory, loadScenarioEmployees } from './payroll.js';
 import { chargeFromMonthly, generateMonthRange, isChargeMonth, weeklyAnchor, weeklyChargeDates, thresholdCharges, monthLabelFull } from './utils.js';
 import { loadUpcomingPayouts } from './subscriptions.js';
+import { confidential, MASK } from './confidential.js';
 import { loadBudgetLines, hasLineSchedules, lineSchedule, lineMonthlyValue, formulaContexts } from './budget.js';
 
 const pad = n => String(n).padStart(2, '0');
@@ -191,6 +192,7 @@ export async function loadRunway(scenarioId, cash, burn, settings) {
 
 // How the runway reads: { value: '9', unit: 'days' }, { value: '6.5', unit: 'weeks' }, { value: '4.2', unit: 'months' }
 export function formatRunway(r) {
+  if (confidential.value && ['days', 'weeks', 'months'].includes(r.unit)) return { value: MASK, unit: r.unit };
   if (r.unit === 'days') return { value: String(r.value), unit: r.value === 1 ? 'day' : 'days' };
   if (r.unit === 'weeks') return { value: r.value.toFixed(1), unit: 'weeks' };
   if (r.unit === 'months') return { value: r.value > 999 ? '999+' : r.value.toFixed(1), unit: 'months' };

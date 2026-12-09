@@ -43,6 +43,7 @@ export default {
         <input
           ref="inputRef"
           :value="modelValue"
+          v-amount
           @input="onInput"
           @focus="showSuggestions = true"
           @blur="hideSoon"

@@ -1,10 +1,11 @@
 import { getCredentials } from '../js/db.js';
-import { formatCents, monthLabelFull } from '../js/utils.js';
+import { formatCentsPlain, monthLabelFull } from '../js/utils.js';
 import { loadHeadlineMetrics } from '../js/metrics.js';
 import {
   assistantChoice, DEFAULT_RELAY_URL,
   snapshotPage, hashText, streamChat, renderMarkdown,
 } from '../js/assistant.js';
+import { maskText } from '../js/confidential.js';
 
 const EXAMPLES = [
   'What stands out on this page?',
@@ -61,7 +62,7 @@ export default {
     const buildSystem = async () => {
       const s = settings.value || {};
       const cur = s.currency || 'EUR';
-      const money = c => formatCents(c, cur);
+      const money = c => formatCentsPlain(c, cur);
       let numbers;
       try {
         const m = await loadHeadlineMetrics(scenarioId.value);
@@ -160,7 +161,7 @@ export default {
 
     return {
       open, input, busy, convo, modelLabel, scrollEl, inputEl, EXAMPLES,
-      toggle, reset, send, stop, onEnter, renderMarkdown,
+      toggle, reset, send, stop, onEnter, renderMarkdown, maskText,
     };
   },
   template: `
@@ -195,9 +196,9 @@ export default {
             </div>
           </div>
           <div v-for="(m, i) in convo.display" :key="i" :class="m.role === 'user' ? 'flex justify-end' : ''">
-            <div v-if="m.role === 'user'" class="max-w-[85%] px-3 py-2 rounded-2xl bg-indigo-600 text-white text-sm whitespace-pre-wrap">{{ m.text }}</div>
+            <div v-if="m.role === 'user'" class="max-w-[85%] px-3 py-2 rounded-2xl bg-indigo-600 text-white text-sm whitespace-pre-wrap">{{ maskText(m.text) }}</div>
             <div v-else class="text-sm text-gray-800 space-y-2 leading-relaxed">
-              <div v-if="m.text" class="space-y-2" v-html="renderMarkdown(m.text)"></div>
+              <div v-if="m.text" class="space-y-2" v-html="renderMarkdown(maskText(m.text))"></div>
               <div v-else-if="m.pending" class="flex items-center gap-2 text-gray-400">
                 <span class="inline-block w-2 h-2 rounded-full bg-indigo-400 animate-pulse"></span> Thinking...
               </div>

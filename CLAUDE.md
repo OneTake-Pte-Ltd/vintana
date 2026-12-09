@@ -71,6 +71,7 @@ Financial planning app for OneTake AI: expenses, payroll, revenue, cash, P&L, fu
 
 * Amounts are shown with `formatCents()` (`js/utils.js`) in the reporting currency; negative amounts are in parentheses.
 * Amounts are right-aligned with `tabular-nums` so the digits line up.
+* Confidential mode (the eye in the top bar, `js/confidential.js`) hides figures behind "****". Show amounts only through `formatCents()`, runway through `formatRunway()` and customer counts through `formatCount()`; put `v-amount` on every amount field. Charts are covered automatically.
 * Months are shown with `monthLabel()` ("Jan '26") or `monthLabelFull()` ("January 2026"); picked with `<month-picker>`.
 
 ### Charts
