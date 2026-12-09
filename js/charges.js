@@ -4,6 +4,7 @@ import { employeeCost, isPaidIn, workMonthOf, payrollCategory, loadScenarioEmplo
 import { chargeFromMonthly, generateMonthRange, isChargeMonth, weeklyAnchor, weeklyChargeDates, thresholdCharges, monthLabelFull } from './utils.js';
 import { loadUpcomingPayouts } from './subscriptions.js';
 import { confidential, MASK } from './confidential.js';
+import { loadPayables, runwayPayables } from './payables.js';
 import { loadBudgetLines, hasLineSchedules, lineSchedule, lineMonthlyValue, formulaContexts } from './budget.js';
 
 const pad = n => String(n).padStart(2, '0');
@@ -146,8 +147,16 @@ export const ITEMS_WITH_LAST_CHARGE_SQL = `SELECT ei.*, (SELECT MAX(bt.date) FRO
 // If it covers all of them, the regular runway from the monthly `burn`: { unit: 'weeks' | 'months', value, months }
 // (weeks under 2 months), or { unit: 'positive' } when the company isn't burning cash.
 // { unit: 'none' } when the cash balance is unknown. Amounts in cents.
-export function computeRunway({ cash, charges, burn, now = new Date() }) {
+// Payables (payables.js): `late` (already owed) is taken off the cash first; `bills` (unpaid, due from today, also
+// among `charges` when due in the next RUNWAY_DAYS days) are paid on top of the monthly burn, each on its due date.
+// The result carries `late`.
+export function computeRunway(args) {
+  const r = runwayOf(args);
+  return args.late ? { ...r, late: args.late } : r;
+}
+function runwayOf({ cash, charges, burn, late = 0, bills = [], now = new Date() }) {
   if (cash === null || cash === undefined) return { unit: 'none' };
+  cash -= late;
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const isIn = c => c.kind === 'payout';
   const sorted = [...charges].sort((a, b) => a.date - b.date || isIn(a) - isIn(b) || b.amount - a.amount);
@@ -163,31 +172,44 @@ export function computeRunway({ cash, charges, burn, now = new Date() }) {
     left -= c.amount;
   }
   if (!(burn > 0)) return { unit: 'positive' };
-  const months = cash / burn;
+  // Each payable due before the cash runs out is paid from it; if it can't be, the cash runs out on its due date
+  let rest = cash;
+  let months = cash / burn;
+  for (const b of [...bills].sort((x, y) => x.date - y.date)) {
+    const at = Math.max(0, (b.date - today) / (864e5 * 365.25 / 12));
+    if (at >= months) break;
+    rest -= b.amount;
+    months = Math.max(at, rest / burn);
+  }
   return months < 2 ? { unit: 'weeks', value: months * 52 / 12, months } : { unit: 'months', value: months, months };
 }
 
 // The runway from data already loaded: expense items (with last_charge_date), their values for the next RUNWAY_DAYS
-// days, the scenario's people, the expected settlements (`payouts`, calendar lines) and the settings
-export function runwayFromData({ items, values, people, payouts = [], settings, cash, burn, now = new Date() }) {
+// days, the scenario's people, the expected settlements (`payouts`, calendar lines), the settings
+// and the payables (runwayPayables() in payables.js: { late, upcoming })
+export function runwayFromData({ items, values, people, payouts = [], payables = { late: 0, upcoming: [] }, settings, cash, burn, now = new Date() }) {
+  const until = new Date(now.getFullYear(), now.getMonth(), now.getDate() + RUNWAY_DAYS);
   const charges = [
     ...computeUpcomingCharges(items, values, RUNWAY_DAYS, now),
     ...computePayrollCharges(people, RUNWAY_DAYS, settings?.payroll_pay_day, settings?.dept_mapping, now),
+    ...payables.upcoming.filter(b => b.date <= until),
     ...payouts,
   ];
-  return computeRunway({ cash, charges, burn, now });
+  return computeRunway({ cash, charges, burn, late: payables.late, bills: payables.upcoming, now });
 }
 
 // Loads what the runway needs for a scenario, then computes it
 export async function loadRunway(scenarioId, cash, burn, settings) {
   const now = new Date();
-  const [items, values, { employees }, { payouts }] = await Promise.all([
+  const [items, values, { employees }, { payouts }, bills] = await Promise.all([
     query(ITEMS_WITH_LAST_CHARGE_SQL).then(rows => attachLineSchedules(rows, scenarioId)),
     loadExpenseValues(scenarioId, monthOf(now), horizonMonth(RUNWAY_DAYS, now)),
     loadScenarioEmployees(scenarioId),
     loadUpcomingPayouts(scenarioId, RUNWAY_DAYS, settings).catch(() => ({ payouts: [] })),
+    loadPayables({ unpaid: true }),
   ]);
-  return runwayFromData({ items, values, people: employees, payouts, settings, cash, burn, now });
+  return runwayFromData({ items, values, people: employees, payouts, payables: runwayPayables(bills, settings?.dept_mapping, now),
+    settings, cash, burn, now });
 }
 
 // How the runway reads: { value: '9', unit: 'days' }, { value: '6.5', unit: 'weeks' }, { value: '4.2', unit: 'months' }

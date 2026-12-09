@@ -316,15 +316,19 @@ export default {
 
     const deleteExpense = async (row) => {
       const n = (budgetLines.value[row.id] || []).length;
+      const bills = (await query('SELECT COUNT(*) AS n FROM payables WHERE expense_item_id = ?', [row.id]).catch(() => [{ n: 0 }]))[0].n;
+      const lost = ['Its monthly values in every scenario', n && `its ${n} budget line${n > 1 ? 's' : ''}`, bills && `its ${bills} payable${bills > 1 ? 's' : ''}`]
+        .filter(Boolean);
       const ok = await confirm({
         title: 'Delete expense',
-        message: `Delete ${row.name}? Its monthly values in every scenario` + (n ? ` and its ${n} budget line${n > 1 ? 's' : ''}` : '')
+        message: `Delete ${row.name}? ${lost.length > 1 ? lost.slice(0, -1).join(', ') + ' and ' + lost.at(-1) : lost[0]}`
           + ' will be lost, and bank statement lines matched to it will no longer be linked to an expense. This cannot be undone.',
         confirmLabel: 'Delete',
       });
       if (!ok) return;
       try {
         await execute('DELETE FROM expense_budget_lines WHERE expense_item_id = ?', [row.id]).catch(() => {});
+        if (bills) await execute('DELETE FROM payables WHERE expense_item_id = ?', [row.id]);
         await execute('DELETE FROM expense_items WHERE id = ?', [row.id]);
         toast('Expense deleted', 'success');
         await load();

@@ -4,6 +4,7 @@ import { payrollCategory, isPaidIn } from '../payroll.js';
 import { loadAccounts, loadBalances, cashTotals, accountLabel, monthEnd, cashPosition, cashSourceText, bankMonths } from '../bank.js';
 import { loadLiveBalances } from '../liveBalances.js';
 import { loadRunway, formatRunway } from '../charges.js';
+import { loadPayables, runwayPayables } from '../payables.js';
 import { loadMrrTotals } from '../profitwell.js';
 import { loadSubscriptionCash, loadChurnRates, saveChurnRate } from '../subscriptions.js';
 import { PLATFORMS, PLATFORM_LABELS, CYCLES, CYCLE_LABELS } from '../payouts.js';
@@ -76,7 +77,7 @@ export default {
         const ms = generateMonthRange(range.start, range.end);
         months.value = ms;
 
-        const [revRows, expRows, empRows, fundRows, acc, bal, imports, subCash, churn] = await Promise.all([
+        const [revRows, expRows, empRows, fundRows, acc, bal, imports, subCash, churn, bills] = await Promise.all([
           loadMrrTotals(sid, ms[0], ms[ms.length - 1]),
           query(`SELECT ev.month, ec.name AS category, COALESCE(SUM(ev.amount), 0) AS total
                  FROM expense_values ev
@@ -96,6 +97,7 @@ export default {
             return null;
           }),
           loadChurnRates(sid).catch(() => null),
+          loadPayables({ unpaid: true }),
         ]);
         churnRates.value = churn;
         subscriptionCash.value = subCash;
@@ -138,6 +140,10 @@ export default {
           }
         }
 
+        // Unpaid payables due from today, in their due month (late ones count in the runway only)
+        const payableMap = {};
+        runwayPayables(bills, deptMapping).upcoming.forEach(b => { payableMap[b.month] = (payableMap[b.month] || 0) + b.amount; });
+
         const fundMap = {};
         fundRows.forEach(r => { fundMap[r.month] = (fundMap[r.month] || 0) + r.amount; });
 
@@ -179,12 +185,14 @@ export default {
             cats[c.key] = amt;
             totalOut += amt;
           }
+          const payables = isBank ? 0 : (payableMap[m] || 0);
+          totalOut += payables;
           const net = revenue + funding + otherIn - totalOut;
           // In bank months the recorded month-end total is the truth; any gap is exchange-rate movement or missing lines
           const actualEnd = isBank && totals[m]?.complete ? totals[m].total : undefined;
           const endCash = actualEnd !== undefined ? actualEnd : startCash + net;
           const unexplained = actualEnd !== undefined ? actualEnd - (startCash + net) : 0;
-          rows.push({ month: m, isBank, settled, subs, startCash, revenue, funding, otherIn, ...cats, unexplained, net: net + unexplained, endCash });
+          rows.push({ month: m, isBank, settled, subs, startCash, revenue, funding, otherIn, ...cats, payables, unexplained, net: net + unexplained, endCash });
           prevEnd = endCash;
         }
         waterfall.value = rows;
@@ -334,6 +342,7 @@ export default {
           {{ runway.unit === 'positive' ? '\\u221E' : runway.unit === 'none' ? 'No data' : runwayText.value + ' ' + runwayText.unit }}
         </div>
         <div v-if="runwayWhen" class="text-xs text-gray-500 mt-1">{{ runwayWhen }}</div>
+        <div v-if="runway.late" class="text-xs text-red-700 mt-1">Counts {{ formatCents(runway.late) }} of late payables as already spent</div>
       </div>
     </div>
 
@@ -384,6 +393,10 @@ export default {
             <tr v-for="cat in CAT_ROWS" :key="cat.key" class="border-b border-gray-100">
               <td class="py-2 px-4 text-red-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-white z-10">- {{ cat.label }}</td>
               <td v-for="r in waterfall" :key="r.month" class="text-right tabular-nums py-2 px-3 text-red-700">{{ formatCents(r[cat.key]) }}</td>
+            </tr>
+            <tr v-if="waterfall.some(r => r.payables)" class="border-b border-gray-100">
+              <td class="py-2 px-4 text-red-700 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-white z-10" title="Unpaid payables, in the month they are due">- Payables <router-link to="/payables" class="ml-1 text-xs text-indigo-600 hover:text-indigo-800">Edit</router-link></td>
+              <td v-for="r in waterfall" :key="r.month" class="text-right tabular-nums py-2 px-3 text-red-700">{{ r.payables ? formatCents(r.payables) : '' }}</td>
             </tr>
             <tr v-if="waterfall.some(r => r.unexplained)" class="border-b border-gray-100">
               <td class="py-2 px-4 text-gray-500 sticky left-0 whitespace-normal md:whitespace-nowrap w-36 md:w-auto bg-white z-10" title="Difference between the bank balances and the flows above: exchange-rate movements between months, or lines not linked">± Exchange rates and unlinked lines</td>

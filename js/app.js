@@ -6,6 +6,7 @@ import { autoSyncSubscriptions } from './subscriptions.js';
 import { recomputeDaily, recomputeComputedExpenses } from './budget.js';
 import { recordRunwayIfMissing } from './runwayHistory.js';
 import { loadCards, expiryReminder, cardsNeedingReplacement } from './cards.js';
+import { loadPayables, lateReminder, isLate } from './payables.js';
 import { confidential, toggleConfidential, amountDirective, installChartMask } from './confidential.js';
 
 import Sidebar from '../components/Sidebar.js';
@@ -34,6 +35,7 @@ import CashCalendarView from './views/CashCalendar.js';
 import FundingView from './views/Funding.js';
 import BankStatementsView from './views/BankStatements.js';
 import CardsView from './views/Cards.js';
+import PayablesView from './views/Payables.js';
 import AssistantPanel from '../components/AssistantPanel.js';
 import InlineEdit from '../components/InlineEdit.js';
 import SettingsView from './views/Settings.js';
@@ -46,6 +48,7 @@ const routes = [
   { path: '/expenses', component: ExpensesView },
   { path: '/calendar', component: CashCalendarView },
   { path: '/upcoming', redirect: '/calendar' },
+  { path: '/payables', component: PayablesView },
   { path: '/revenue', component: RevenueView },
   { path: '/payroll', component: PayrollView },
   { path: '/pnl', component: ProfitLossView },
@@ -144,6 +147,12 @@ const app = Vue.createApp({
     const cardReminder = computed(() => expiryReminder(cards.value));
     const cardAlerts = computed(() => cardsNeedingReplacement(cards.value).length);
 
+    // Payables, for the late reminder and the badge on the Payables menu item
+    const payables = ref([]);
+    const reloadPayables = async () => { payables.value = await loadPayables({ unpaid: true }); };
+    const payablesReminder = computed(() => lateReminder(payables.value));
+    const lateBills = computed(() => payables.value.filter(p => isLate(p)).length);
+
     // Asking before a delete or another change that can't be undone: const ok = await confirm({ title, message,
     // confirmLabel, danger }). Resolves true when confirmed, false when cancelled (also by Escape or a click outside).
     const confirmState = ref(null);
@@ -195,6 +204,7 @@ const app = Vue.createApp({
     provide('loadSettings', loadSettings);
     provide('mrrVersion', mrrVersion);
     provide('reloadCards', reloadCards);
+    provide('reloadPayables', reloadPayables);
     provide('confirm', confirmDialog);
 
     const loadAppData = async () => {
@@ -207,6 +217,7 @@ const app = Vue.createApp({
           await Promise.all([loadScenarios(), loadSettings()]);
         }
         reloadCards();
+        reloadPayables();
         // ProfitWell is re-read in full once a month, from the 1st. Runs in the background; pages that show MRR
         // reload when it finishes.
         // Formula and budget-line expenses follow customers and months: recomputed after a sync, else once a day
@@ -242,7 +253,7 @@ const app = Vue.createApp({
       if (window.lucide) lucide.createIcons();
     });
 
-    watch([scenarioId, () => dateRange.value.start, () => dateRange.value.end, isMobile, mobileNavOpen, cardReminder, cardAlerts], async () => {
+    watch([scenarioId, () => dateRange.value.start, () => dateRange.value.end, isMobile, mobileNavOpen, cardReminder, cardAlerts, payablesReminder, lateBills], async () => {
       await nextTick();
       if (window.lucide) lucide.createIcons();
     });
@@ -250,7 +261,7 @@ const app = Vue.createApp({
     return {
       sidebarCollapsed, isMobile, mobileNavOpen, scenarioId, scenarios, settings,
       dateRange, rangeIsCustom, setRange, resetRange, isLoggedIn, companyName, closeReminder, toasts, toast,
-      cardReminder, cardAlerts, confirmState, answerConfirm, confidential, toggleConfidential,
+      cardReminder, cardAlerts, payablesReminder, lateBills, confirmState, answerConfirm, confidential, toggleConfidential,
     };
   },
 });

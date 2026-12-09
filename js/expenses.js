@@ -259,6 +259,7 @@ export async function mergeExpenses(ids, fields) {
       args: [newId, m.sid, m.month, m.amount, m.actual],
     })),
     { sql: `UPDATE bank_transactions SET expense_item_id = ? WHERE expense_item_id IN (${marks})`, args: [newId, ...ids] },
+    { sql: `UPDATE payables SET expense_item_id = ? WHERE expense_item_id IN (${marks})`, args: [newId, ...ids] },
     ...budgetLineStatements(newId, lines),
     { sql: `DELETE FROM expense_values WHERE expense_item_id IN (${marks})`, args: ids },
     { sql: `DELETE FROM expense_budget_lines WHERE expense_item_id IN (${marks})`, args: ids },

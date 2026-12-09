@@ -14,9 +14,12 @@ const CHART_MONTHS = 12;
 const PLATFORM_COLORS = { paddle: '#6366f1', hotmart: '#f59e0b', airwallex: '#10b981' };
 import { useSort } from '../sort.js';
 import ExpenseModal from '../../components/ExpenseModal.js';
+import PayableModal from '../../components/PayableModal.js';
+import { loadPayables, runwayPayables } from '../payables.js';
 
 // Cash Calendar: what leaves the bank (expenses, payroll) and what comes in (settlements from Paddle, Hotmart and
-// Airwallex, subscriptions.js) over the next days, in date order.
+// Airwallex, subscriptions.js) over the next days, in date order. Unpaid payables are paid on their due date (late ones
+// are not listed: they count in the runway only).
 
 // 'month' = the rest of the current month; numbers are days from today
 const WINDOWS = ['month', 30, 60, 90];
@@ -29,7 +32,7 @@ const savePref = (key, v) => { try { localStorage.setItem(key, String(v)); } cat
 
 export default {
   name: 'CashCalendarView',
-  components: { ExpenseModal },
+  components: { ExpenseModal, PayableModal },
   setup() {
     const { ref, computed, onMounted, onBeforeUnmount, watch, inject, nextTick } = Vue;
     const router = VueRouter.useRouter();
@@ -57,12 +60,14 @@ export default {
     const modalItemId = ref(null);
     const payouts = ref([]); // settlements over the longest window, as calendar lines
     const payoutsSynced = ref(true);
+    const payables = ref([]); // unpaid payables
+    const editingPayable = ref(null);
 
     const load = async () => {
       if (!scenarioId.value) return;
       if (!items.value.length) loading.value = true;
       try {
-        const [rows, vals, emp, lookups, pay] = await Promise.all([
+        const [rows, vals, emp, lookups, pay, bills] = await Promise.all([
           query(`
             SELECT ei.*, ec.name AS category_name,
               (SELECT MAX(bt.date) FROM bank_transactions bt WHERE bt.expense_item_id = ei.id AND bt.kind = 'expense') AS last_charge_date
@@ -76,7 +81,9 @@ export default {
             toast('Could not compute the settlements: ' + e.message, 'error');
             return { payouts: [], byMonth: {}, synced: true };
           }),
+          loadPayables({ unpaid: true }),
         ]);
+        payables.value = bills;
         const todayIso = localToday();
         payouts.value = pay.payouts.filter(p => p.date >= todayIso).map(payoutLine);
         byMonth.value = pay.byMonth || {};
@@ -153,7 +160,12 @@ export default {
       const until = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days.value);
       return payouts.value.filter(p => p.date <= until && p.amount);
     });
-    const outgoing = computed(() => [...expenseCharges.value, ...payrollCharges.value]);
+    const payableCharges = computed(() => {
+      const now = new Date();
+      const until = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days.value);
+      return runwayPayables(payables.value, settings.value?.dept_mapping, now).upcoming.filter(b => b.date <= until);
+    });
+    const outgoing = computed(() => [...expenseCharges.value, ...payrollCharges.value, ...payableCharges.value]);
     const allCharges = computed(() => [...outgoing.value, ...payoutLines.value]);
     const isIn = c => c.kind === 'payout';
     const signed = c => (isIn(c) ? c.amount : -c.amount);
@@ -166,7 +178,7 @@ export default {
       name: c => (c.name || '').toLowerCase(),
       category: c => (c.category_name || '').toLowerCase(),
       subcategory: c => subName(c).toLowerCase(),
-      recurrence: c => (isIn(c) ? 6 : { weekly: 0, threshold: 0.5, monthly: 1, quarterly: 2, annual: 3, one_time: 4, payroll: 5 }[c.recurrence] || 9),
+      recurrence: c => (isIn(c) ? 6 : { weekly: 0, threshold: 0.5, monthly: 1, quarterly: 2, annual: 3, one_time: 4, payable: 4.5, payroll: 5 }[c.recurrence] || 9),
       amount: c => signed(c),
     };
     // Ties stay in date order, the larger amount first
@@ -226,6 +238,7 @@ export default {
     const open = c => {
       if (isIn(c)) { openSettlement(c); return; }
       if (c.kind === 'expense') { modalItemId.value = c.id; return; }
+      if (c.kind === 'payable') { editingPayable.value = c.payable; return; }
       const e = c.employee;
       router.push({ path: '/payroll', query: { edit: e._source === 'scenario' ? 's' + e._scenarioEmployeeId : String(e.id) } });
     };
@@ -250,7 +263,7 @@ export default {
       const n = Math.round((d - today) / 864e5);
       return n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : `In ${n} days`;
     };
-    const kindLabel = c => c.kind === 'payroll' ? 'Payroll' : isIn(c) ? 'Settlement' : recurrenceLabel(c.recurrence);
+    const kindLabel = c => c.kind === 'payroll' ? 'Payroll' : c.kind === 'payable' ? 'Payable' : isIn(c) ? 'Settlement' : recurrenceLabel(c.recurrence);
     const shortDay = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
     const payoutTitle = c => `Sales charged ${shortDay(c.from)} to ${shortDay(c.to)}: ${formatCents(c.gross)} excl. VAT, minus ${formatCents(c.fees)} fees`
       + (c.projectedShare > 0.001 ? `. ${Math.round(c.projectedShare * 100)}% of it is projected renewals, after churn.` : '. Every sale is already charged.');
@@ -267,7 +280,7 @@ export default {
       chartRef, chartTotal, CHART_MONTHS, WINDOWS, win, days, windowLabel, periodLabel, includePayroll, includePayouts, payoutsSynced, loading, charges, groups, total, totalIn, net,
       payrollTotal, nextCharge, nextPayout, undated, isIn, payoutTitle, shortDay, detail, detailTotals, money,
       columns, sort, salesSort, salesShown, detailTitle, modalItemId, categories, subcategories, catOptions, subOptionsFor, subName,
-      open, saveField, load, RECURRENCE_OPTIONS, formatCents, monthLabelFull, fmtDate, daysAway, kindLabel, recurrenceLabel,
+      open, saveField, load, editingPayable, RECURRENCE_OPTIONS, formatCents, monthLabelFull, fmtDate, daysAway, kindLabel, recurrenceLabel,
     };
   },
   template: `
@@ -363,13 +376,14 @@ export default {
                       <button type="button" @click.stop="open(c)" :aria-label="(isIn(c) ? 'Show the sales of ' : 'Edit ') + c.name"
                         class="inline-flex items-center font-medium text-left text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded"
                         :title="c.kind === 'expense' && c.charge_label ? 'Charge label: ' + c.charge_label : (c.charge_label || '')">{{ c.name }}<edit-hint v-if="!isIn(c)"/></button>
-                      <span v-if="c.company && !isIn(c)" :class="['inline-flex items-center px-2 py-0.5 rounded-full text-xs whitespace-nowrap', c.kind === 'payroll' ? 'bg-indigo-50 text-indigo-700' : 'bg-gray-100 text-gray-600']">{{ c.company }}</span>
+                      <span v-if="c.company && !isIn(c)" :class="['inline-flex items-center px-2 py-0.5 rounded-full text-xs whitespace-nowrap', c.kind === 'payroll' ? 'bg-indigo-50 text-indigo-700' : c.kind === 'payable' ? 'bg-amber-50 text-amber-800' : 'bg-gray-100 text-gray-600']">{{ c.company }}</span>
                       <span v-if="isIn(c) && c.projectedShare > 0.001" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs whitespace-nowrap bg-emerald-100 text-emerald-800" :title="payoutTitle(c)">{{ c.projectedShare > 0.999 ? 'Projected' : 'Partly projected' }}</span>
                     </div>
                     <div v-if="c.charge_label" class="text-xs text-gray-400 mt-0.5 truncate max-w-[18rem]" :title="c.charge_label">{{ c.charge_label }}</div>
                   </td>
                   <td class="px-4 py-3 text-gray-600 whitespace-nowrap">
                     <inline-edit v-if="c.kind === 'expense'" :value="c.category_id" :options="catOptions" :display="c.category_name" @save="v => saveField(c, 'category_id', v)"/>
+                    <span v-else-if="c.kind === 'payable'">{{ c.category_name }}</span>
                     <span v-else title="Set by the employee's department (Settings, department mapping)">{{ c.category_name }}</span>
                   </td>
                   <td class="px-4 py-3 text-gray-600 whitespace-nowrap">
@@ -377,6 +391,7 @@ export default {
                       :disabled="!subcategories.length" disabled-title="Sub-categories are not set up on this database yet"
                       @save="v => saveField(c, 'subcategory_id', v)"/>
                     <span v-else-if="isIn(c)" class="text-gray-500">Sales {{ shortDay(c.from) }}{{ c.from !== c.to ? ' to ' + shortDay(c.to) : '' }}</span>
+                    <span v-else-if="c.kind === 'payable'" class="text-gray-400">One-off, from Payables</span>
                     <span v-else class="text-gray-400">Salary + employer contributions</span>
                   </td>
                   <td class="px-4 py-3 text-gray-600 whitespace-nowrap">
@@ -473,6 +488,7 @@ export default {
           </template>
       </app-modal>
 
+      <payable-modal v-if="editingPayable" :payable="editingPayable" @saved="load" @close="editingPayable = null"/>
       <expense-modal v-if="modalItemId !== null" :item-id="modalItemId" :categories="categories" :subcategories="subcategories"
         @close="modalItemId = null" @saved="load" @lookups-changed="load"/>
     </div>

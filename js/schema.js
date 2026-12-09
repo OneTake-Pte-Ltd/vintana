@@ -360,6 +360,23 @@ const DDL = [
     days        INTEGER,
     recorded_at TEXT
   )`,
+
+  // Payables (payables.js): an invoice to pay once, to a known vendor (an expense) or person (an employee or
+  // contractor). Late when unpaid past its due date. Shared by every scenario. amount: cents, in `currency`.
+  // Dates are YYYY-MM-DD; paid_date is set when it is marked paid.
+  `CREATE TABLE IF NOT EXISTS payables (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    expense_item_id INTEGER REFERENCES expense_items(id),
+    employee_id     INTEGER REFERENCES employees(id),
+    amount          INTEGER NOT NULL,
+    currency        TEXT NOT NULL,
+    invoice_date    TEXT,
+    due_date        TEXT NOT NULL,
+    reference       TEXT,
+    notes           TEXT,
+    paid_date       TEXT,
+    created_at      TEXT DEFAULT (datetime('now'))
+  )`,
 ];
 
 const SEED = [
@@ -452,7 +469,7 @@ const ADDED_COLUMNS = {
 
 const ADDED_TABLES = ['expense_subcategories', 'bank_accounts', 'bank_balances', 'statement_imports', 'statement_drafts', 'bank_transactions', 'fx_rates', 'live_balances', 'expense_budget_lines',
   'product_families', 'product_lines', 'pw_plans', 'pw_mrr', 'line_growth', 'runway_history',
-  'sub_subscriptions', 'sub_charges', 'sub_churn', 'payment_cards', 'payment_card_categories'];
+  'sub_subscriptions', 'sub_charges', 'sub_churn', 'payment_cards', 'payment_card_categories', 'payables'];
 
 // Changes whenever the lists above change, so new upgrades run once on every database, then never again
 const UPGRADES_SIGNATURE = JSON.stringify([ADDED_TABLES, Object.entries(ADDED_COLUMNS).map(([t, c]) => [t, Object.keys(c)])]);
@@ -528,7 +545,7 @@ export async function ensureSchemaUpgrades() {
 
 export async function resetAllData() {
   const tables = [
-    'payment_card_categories', 'payment_cards', 'bank_transactions', 'statement_imports', 'bank_balances', 'bank_accounts', 'fx_rates', 'runway_history',
+    'payables', 'payment_card_categories', 'payment_cards', 'bank_transactions', 'statement_imports', 'bank_balances', 'bank_accounts', 'fx_rates', 'runway_history',
     'sub_subscriptions', 'sub_charges', 'sub_churn', 'line_growth', 'pw_mrr', 'pw_plans', 'product_lines', 'product_families',
     'funding_events', 'cash_actuals', 'scenario_employees',
     'employee_overrides', 'employees', 'revenue_values',
