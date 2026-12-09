@@ -25,6 +25,7 @@
         :mobile="isMobile"
         :open="mobileNavOpen"
         :card-alerts="cardAlerts"
+        :late-bills="lateBills"
         @toggle="sidebarCollapsed = !sidebarCollapsed"
         @close="mobileNavOpen = false"
       ></app-sidebar>
@@ -64,6 +65,10 @@
           <div v-if="closeReminder" role="status" class="max-w-7xl mx-auto mb-4 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
             <i data-lucide="alert-triangle" class="w-4 h-4 mt-0.5 flex-shrink-0"></i>
             <p class="flex-1">{{ closeReminder }} <router-link to="/settings?section=company" class="font-medium underline">Open Settings</router-link></p>
+          </div>
+          <div v-if="payablesReminder && $route.path !== '/payables'" role="status" class="max-w-7xl mx-auto mb-4 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <i data-lucide="file-clock" class="w-4 h-4 mt-0.5 flex-shrink-0"></i>
+            <p class="flex-1">{{ payablesReminder }} <router-link to="/payables" class="font-medium underline">Open Payables</router-link></p>
           </div>
           <div v-if="cardReminder && $route.path !== '/cards'" role="status" class="max-w-7xl mx-auto mb-4 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
             <i data-lucide="credit-card" class="w-4 h-4 mt-0.5 flex-shrink-0"></i>

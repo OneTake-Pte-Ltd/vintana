@@ -155,15 +155,20 @@ export default {
     function openEdit(emp) { editingEmployee.value = emp; showModal.value = true; }
     async function onEmployeeSaved() { await loadEmployees(); await nextTick(); renderCharts(); }
     async function deleteEmployee(emp) {
+      const bills = emp._source === 'scenario' ? 0
+        : (await query('SELECT COUNT(*) AS n FROM payables WHERE employee_id = ?', [emp.id]).catch(() => [{ n: 0 }]))[0].n;
       const ok = await confirm({
         title: 'Delete employee',
-        message: `Delete ${emp.name}? Their salary, dates and notes will be lost, and payroll in every month will no longer count them. This cannot be undone.`,
+        message: `Delete ${emp.name}? Their salary, dates and notes${bills ? ` and their ${bills} payable${bills > 1 ? 's' : ''}` : ''} will be lost, and payroll in every month will no longer count them. This cannot be undone.`,
         confirmLabel: 'Delete',
       });
       if (!ok) return;
       try {
         if (emp._source === 'scenario') await execute('DELETE FROM scenario_employees WHERE id=?', [emp._scenarioEmployeeId]);
-        else if (scenarioIsBase.value) await execute('DELETE FROM employees WHERE id=?', [emp.id]);
+        else if (scenarioIsBase.value) {
+          if (bills) await execute('DELETE FROM payables WHERE employee_id=?', [emp.id]);
+          await execute('DELETE FROM employees WHERE id=?', [emp.id]);
+        }
         else { toast('Cannot delete base employees in a non-base scenario', 'error'); return; }
         toast('Employee deleted', 'success');
         recomputeComputedExpenses().catch(() => 0); // formulas can use headcount.total and payroll.total

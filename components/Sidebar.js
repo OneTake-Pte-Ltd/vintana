@@ -6,6 +6,7 @@ const ITEMS = [
   { icon: 'layout-dashboard', label: 'Dashboard', path: '/' },
   { key: 'cash', icon: 'wallet', label: 'Cash', children: [
     { label: 'Cash Calendar', path: '/calendar' },
+    { label: 'Payables', path: '/payables', badge: 'payables' },
     { label: 'Cashflow', path: '/cashflow' },
   ] },
   { icon: 'trending-up', label: 'Revenue', path: '/revenue' },
@@ -34,6 +35,8 @@ export default {
     open: { type: Boolean, default: false },
     // Cards expiring within 60 days or expired: a badge on the Cards item
     cardAlerts: { type: Number, default: 0 },
+    // Late payables: a badge on the Payables item
+    lateBills: { type: Number, default: 0 },
   },
   emits: ['toggle', 'close'],
   setup(props, { emit }) {
@@ -47,7 +50,10 @@ export default {
       return route.path === path || route.path.startsWith(path + '/');
     };
     const groupActive = g => g.children.some(c => isActive(c.path));
-    const badgeOf = c => (c.badge === 'cards' ? props.cardAlerts : 0);
+    const badgeOf = c => (c.badge === 'cards' ? props.cardAlerts : c.badge === 'payables' ? props.lateBills : 0);
+    const badgeTitle = c => (c.badge === 'payables'
+      ? (badgeOf(c) === 1 ? '1 payable is late' : badgeOf(c) + ' payables are late')
+      : (badgeOf(c) === 1 ? '1 card needs replacing' : badgeOf(c) + ' cards need replacing'));
     const groupBadge = g => g.children.reduce((n, c) => n + badgeOf(c), 0);
 
     // On phones the drawer always shows labels; collapsing only applies on wider screens
@@ -82,7 +88,7 @@ export default {
     const flyoutGroup = computed(() => (flyout.value && !showLabels.value ? items.find(i => i.key === flyout.value.key) : null));
 
     return {
-      items, isActive, groupActive, badgeOf, groupBadge, emit, props, showLabels, isOpen, toggleGroup, openGroup,
+      items, isActive, groupActive, badgeOf, badgeTitle, groupBadge, emit, props, showLabels, isOpen, toggleGroup, openGroup,
       flyout, flyoutGroup, showFlyout, hideFlyout, keepFlyout,
     };
   },
@@ -161,7 +167,7 @@ export default {
                 >
                   <span class="truncate">{{ c.label }}</span>
                   <span v-if="badgeOf(c)" class="ml-auto min-w-[1.25rem] px-1.5 rounded-full bg-amber-400 text-gray-900 text-[11px] font-semibold text-center"
-                    :title="badgeOf(c) === 1 ? '1 card needs replacing' : badgeOf(c) + ' cards need replacing'">{{ badgeOf(c) }}</span>
+                    :title="badgeTitle(c)">{{ badgeOf(c) }}</span>
                 </router-link>
               </div>
             </div>
