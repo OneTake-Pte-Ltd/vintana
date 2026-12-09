@@ -412,7 +412,7 @@ export default {
             </div>
             <div v-if="form.recurrence === 'threshold'">
               <label class="block text-xs font-medium text-gray-500 mb-1">Billed each time spend reaches</label>
-              <input v-model="form.billing_threshold" type="number" step="0.01" min="0" placeholder="e.g. 200" :class="INPUT"/>
+              <input v-model="form.billing_threshold" v-amount type="number" step="0.01" min="0" placeholder="e.g. 200" :class="INPUT"/>
               <p class="text-[11px] text-gray-400 mt-1">Charge dates are estimated from the monthly spend: a bigger budget means more frequent charges.</p>
             </div>
             <div v-else>
@@ -430,7 +430,7 @@ export default {
             </div>
             <div v-if="form.entryMode === 'manual'">
               <label class="block text-xs font-medium text-gray-500 mb-1">{{ form.recurrence === 'threshold' ? 'Monthly spend' : 'Amount per charge' }}</label>
-              <input v-model="form.amount" type="number" step="0.01" placeholder="0.00" :class="INPUT"/>
+              <input v-model="form.amount" v-amount type="number" step="0.01" placeholder="0.00" :class="INPUT"/>
             </div>
             <div v-if="form.entryMode === 'formula'">
               <label class="block text-xs font-medium text-gray-500 mb-1">Formula <span class="font-normal text-gray-400">(amount per charge)</span></label>
@@ -457,7 +457,7 @@ export default {
                   <select v-model="l.kind" :aria-label="'Budget line ' + (i + 1) + ' type'" class="px-2 py-2 text-sm border border-gray-200 rounded-lg bg-white">
                     <option value="amount">Amount</option><option value="formula">Formula</option>
                   </select>
-                  <input v-if="l.kind === 'amount'" v-model="l.amount" type="number" step="0.01" placeholder="0.00" :aria-label="'Budget line ' + (i + 1) + ' amount'"
+                  <input v-if="l.kind === 'amount'" v-model="l.amount" v-amount type="number" step="0.01" placeholder="0.00" :aria-label="'Budget line ' + (i + 1) + ' amount'"
                     class="w-28 px-3 py-2 text-sm text-right border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
                   <formula-input v-else v-model="l.formula" :variables="formulaVars" class="flex-1 min-w-[12rem]"/>
                   <span class="w-24 pt-2 text-right text-sm text-gray-700 tabular-nums" :title="l.kind === 'formula' ? 'This month' : ''">{{ formatCents(lineNow(l)) }}</span>
@@ -471,7 +471,7 @@ export default {
                     <option value="quarterly">Quarterly</option><option value="annual">Annual</option><option value="one_time">One-time</option>
                   </select>
                   <label v-if="l.recurrence === 'threshold'" class="flex items-center gap-1 text-xs text-gray-500">each
-                    <input v-model="l.billing_threshold" type="number" step="0.01" min="0" placeholder="15.00" :aria-label="'Budget line ' + (i + 1) + ' threshold'"
+                    <input v-model="l.billing_threshold" v-amount type="number" step="0.01" min="0" placeholder="15.00" :aria-label="'Budget line ' + (i + 1) + ' threshold'"
                       class="w-20 px-2 py-1 text-xs text-right border border-gray-200 rounded-lg bg-white"/></label>
                   <label v-else-if="l.recurrence !== 'one_time'" class="flex items-center gap-1 text-xs text-gray-500">day
                     <input v-model.number="l.renewal_day" type="number" min="1" max="31" :aria-label="'Budget line ' + (i + 1) + ' renewal day'"
@@ -521,7 +521,7 @@ export default {
                 <tbody>
                   <tr>
                     <td v-for="m in months" :key="m" class="px-1 py-1">
-                      <input :value="editValues[m] || ''"
+                      <input :value="editValues[m] || ''" v-amount
                         @blur="e => { if (e.target.value !== (editValues[m] || '')) { editValues[m] = e.target.value; saveCellValue(m, e.target.value); } }"
                         type="number" step="0.01"
                         class="w-20 px-1.5 py-1 text-xs text-right border border-gray-200 rounded focus:outline-none focus:ring-1 focus:ring-indigo-400"/>

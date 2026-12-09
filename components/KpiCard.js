@@ -1,4 +1,5 @@
 import { formatCents, formatPct } from '../js/utils.js';
+import { formatCount, confidential, MASK } from '../js/confidential.js';
 
 export default {
   name: 'KpiCard',
@@ -16,8 +17,9 @@ export default {
     const displayValue = computed(() => {
       if (typeof props.value === 'string') return props.value;
       if (props.format === 'currency') return formatCents(props.value || 0);
-      if (props.format === 'number') return (props.value || 0).toLocaleString();
+      if (props.format === 'number') return formatCount(props.value);
       if (props.format === 'months') {
+        if (confidential.value) return `${MASK} mo`;
         const v = props.value || 0;
         if (v === Infinity || v > 999) return '∞';
         return `${v.toFixed(1)} mo`;

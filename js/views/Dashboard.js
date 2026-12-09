@@ -19,6 +19,7 @@ import { addDays, localToday } from '../payouts.js';
 import { useSort } from '../sort.js';
 import ExpenseModal from '../../components/ExpenseModal.js';
 import EmployeeModal from '../../components/EmployeeModal.js';
+import { confidential, MASK } from '../confidential.js';
 
 const RENEWAL_DAYS = 7;
 const HISTORY_DAYS = 90; // how far back the runway history chart goes
@@ -107,6 +108,8 @@ export default {
     const runwayText = computed(() => formatRunway(runwayInfo.value));
     const runwayBar = computed(() => {
       const r = runwayInfo.value;
+      // The bar's length and colour would show the runway
+      if (confidential.value) return { pct: 0, color: 'bg-gray-300', ticks: [] };
       if (r.unit === 'days') return { pct: Math.min(r.value / RUNWAY_DAYS * 100, 100), color: r.value < 14 ? 'bg-red-500' : 'bg-amber-400',
         ticks: ['0', '10', '20', '30 days'] };
       const m = r.months || 0;
@@ -115,6 +118,7 @@ export default {
     const runwayWhen = computed(() => {
       const r = runwayInfo.value;
       if (r.unit !== 'days') return '';
+      if (confidential.value) return `Cash runs out ${MASK}`;
       const when = r.value === 0 ? 'today' : r.runsOutOn.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
       const c = r.blockedBy;
       const what = !c ? '' : c.kind === 'payroll' ? `payroll (${c.name})` : `${c.name} (${formatCents(c.amount)})`;

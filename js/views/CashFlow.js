@@ -7,6 +7,7 @@ import { loadRunway, formatRunway } from '../charges.js';
 import { loadMrrTotals } from '../profitwell.js';
 import { loadSubscriptionCash, loadChurnRates, saveChurnRate } from '../subscriptions.js';
 import { PLATFORMS, PLATFORM_LABELS, CYCLES, CYCLE_LABELS } from '../payouts.js';
+import { confidential, MASK } from '../confidential.js';
 
 const CAT_ROWS = [
   { db: 'Cost of Goods Sold (COGS)', key: 'cogs', label: 'Total COGS' },
@@ -48,12 +49,14 @@ export default {
     const runwayTone = computed(() => {
       const r = runway.value;
       if (r.unit === 'positive') return 'text-emerald-600';
+      if (confidential.value) return 'text-gray-900';
       if (r.unit === 'days') return r.value < 14 ? 'text-red-600' : 'text-amber-600';
       return (r.months ?? 99) < 6 ? 'text-red-600' : 'text-gray-900';
     });
     const runwayWhen = computed(() => {
       const r = runway.value;
       if (r.unit !== 'days') return '';
+      if (confidential.value) return `Cash runs out ${MASK}`;
       const when = r.value === 0 ? 'today' : r.runsOutOn.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
       const c = r.blockedBy;
       return `Cash runs out ${when}${c ? ', before ' + (c.kind === 'payroll' ? `payroll (${c.name})` : c.name) : ''}`;
@@ -450,7 +453,7 @@ export default {
               <td class="sticky-col py-2 pr-4 text-gray-700 whitespace-nowrap">{{ monthLabel(m) }}</td>
               <td v-for="a in accounts" :key="a.id" class="py-2 pr-3">
                 <input type="number" step="0.01"
-                  :value="centsToInput(balances[m] && balances[m][a.id])"
+                  :value="centsToInput(balances[m] && balances[m][a.id])" v-amount
                   @blur="saveBalance(a.id, m, $event.target.value)"
                   :aria-label="accountLabel(a) + ' balance at the end of ' + monthLabel(m)"
                   class="w-36 px-2 py-1 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"

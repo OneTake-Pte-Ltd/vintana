@@ -1,3 +1,5 @@
+import { confidential, MASK } from './confidential.js';
+
 // Currencies the exchange-rate source (European Central Bank, via Frankfurter) publishes
 export const CURRENCIES = ['AUD', 'BGN', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'HUF', 'IDR',
   'ILS', 'INR', 'ISK', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'RON', 'SEK', 'SGD', 'THB', 'TRY',
@@ -11,6 +13,13 @@ export const setReportingCurrency = code => { reportingCurrency.value = code || 
 export const getReportingCurrency = () => reportingCurrency.value;
 
 export function formatCents(cents, currency = reportingCurrency.value) {
+  // Confidential mode (confidential.js): the currency stays, the figure and its sign don't
+  if (confidential.value) return `${currencySymbol(currency)} ${MASK}`;
+  return formatCentsPlain(cents, currency);
+}
+
+// The amount even in confidential mode: for what the assistant is told, never for the screen
+export function formatCentsPlain(cents, currency = reportingCurrency.value) {
   if (cents === null || cents === undefined) cents = 0;
   const sign = cents < 0 ? -1 : 1;
   const abs = Math.abs(cents);

@@ -109,3 +109,4 @@ input[type="month"]::-webkit-calendar-picker-indicator {
 @media (prefers-reduced-motion: reduce) {
   .progress-slide { animation: none; width: 100%; opacity: 0.5; }
 }
+.confidential-field { color: #6b7280; background-color: #f9fafb; cursor: not-allowed; letter-spacing: 0.05em; }

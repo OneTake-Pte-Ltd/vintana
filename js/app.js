@@ -6,6 +6,7 @@ import { autoSyncSubscriptions } from './subscriptions.js';
 import { recomputeDaily, recomputeComputedExpenses } from './budget.js';
 import { recordRunwayIfMissing } from './runwayHistory.js';
 import { loadCards, expiryReminder, cardsNeedingReplacement } from './cards.js';
+import { confidential, toggleConfidential, amountDirective, installChartMask } from './confidential.js';
 
 import Sidebar from '../components/Sidebar.js';
 import KpiCard from '../components/KpiCard.js';
@@ -36,6 +37,8 @@ import CardsView from './views/Cards.js';
 import AssistantPanel from '../components/AssistantPanel.js';
 import InlineEdit from '../components/InlineEdit.js';
 import SettingsView from './views/Settings.js';
+
+installChartMask();
 
 const routes = [
   { path: '/login', component: LoginView, meta: { public: true } },
@@ -247,7 +250,7 @@ const app = Vue.createApp({
     return {
       sidebarCollapsed, isMobile, mobileNavOpen, scenarioId, scenarios, settings,
       dateRange, rangeIsCustom, setRange, resetRange, isLoggedIn, companyName, closeReminder, toasts, toast,
-      cardReminder, cardAlerts, confirmState, answerConfirm,
+      cardReminder, cardAlerts, confirmState, answerConfirm, confidential, toggleConfidential,
     };
   },
 });
@@ -267,6 +270,7 @@ app.component('edit-hint', EditHint);
 app.component('formula-input', FormulaInput);
 app.component('assistant-panel', AssistantPanel);
 app.component('inline-edit', InlineEdit);
+app.directive('amount', amountDirective);
 
 app.use(router);
 app.mount('#app');

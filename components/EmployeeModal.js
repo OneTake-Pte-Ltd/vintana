@@ -142,7 +142,7 @@ export default {
           </div>
         </div>
         <div class="grid grid-cols-2 gap-4">
-          <div><label class="block text-xs font-medium text-gray-500 mb-1">Monthly salary ({{ currency }}) *</label><input v-model="form.salary_eur" type="number" step="0.01" min="0" :class="INPUT"/></div>
+          <div><label class="block text-xs font-medium text-gray-500 mb-1">Monthly salary ({{ currency }}) *</label><input v-model="form.salary_eur" v-amount type="number" step="0.01" min="0" :class="INPUT"/></div>
           <div><label class="block text-xs font-medium text-gray-500 mb-1">Tax % (employer)</label><input v-model.number="form.tax_pct" type="number" step="0.1" min="0" :class="INPUT"/></div>
         </div>
         <div class="grid grid-cols-2 gap-4">

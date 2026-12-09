@@ -1,6 +1,7 @@
 // Revenue: MRR per product line from ProfitWell, grouped by family, and the planned growth that projects it forward.
 // Past months are read-only (ProfitWell is the source of truth); each line's growth rate is set per scenario.
 import { formatCents, monthLabel, nextMonth } from '../utils.js';
+import { formatCount } from '../confidential.js';
 import { donutConfig, persistentRef } from '../miniCharts.js';
 import { loadMrrSeries, saveGrowthRates, mrrChartDatasets } from '../profitwell.js';
 import { recomputeComputedExpenses } from '../budget.js';
@@ -157,7 +158,7 @@ export default {
     return {
       series, loading, months, isActual, groups, visibleLines, subtotal, trendSubtotal, lastActual,
       headlineMrr, headlineCustomers, donut, chartData, chartOptions, chartMode, bulkRate, saveRate, applyAll,
-      formatCents, monthLabel, fmtRate, short,
+      formatCents, formatCount, monthLabel, fmtRate, short,
     };
   },
   template: `
@@ -240,7 +241,7 @@ export default {
                     </td>
                     <td v-for="m in months" :key="m"
                         :class="['px-3 py-2 text-right tabular-nums whitespace-nowrap', isActual(m) ? 'text-gray-900' : 'bg-blue-50/50 text-blue-900']"
-                        :title="isActual(m) ? (l.values[m].customers ? l.values[m].customers + ' customers' : null) : 'Trend: ' + formatCents(l.trend[m] || 0)">
+                        :title="isActual(m) ? (l.values[m].customers ? formatCount(l.values[m].customers) + ' customers' : null) : 'Trend: ' + formatCents(l.trend[m] || 0)">
                       {{ l.values[m].mrr ? formatCents(l.values[m].mrr) : '' }}
                     </td>
                   </tr>

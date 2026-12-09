@@ -71,7 +71,28 @@ Financial planning app for OneTake AI: expenses, payroll, revenue, cash, P&L, fu
 
 * Amounts are shown with `formatCents()` (`js/utils.js`) in the reporting currency; negative amounts are in parentheses.
 * Amounts are right-aligned with `tabular-nums` so the digits line up.
+* Every figure must also hide in confidential mode: see "Confidential mode" below.
 * Months are shown with `monthLabel()` ("Jan '26") or `monthLabelFull()` ("January 2026"); picked with `<month-picker>`.
+
+### Confidential mode
+
+The eye in the top bar hides the company's figures behind "****" so the app can be shown to someone. It is remembered in the browser, and a dark bar at the bottom says it is on. Everything lives in `js/confidential.js`. Every new page, component or figure must use these tools; nothing else hides a figure.
+
+| To show | Use | In confidential mode |
+|---|---|---|
+| An amount | `formatCents(cents, currency)` (`js/utils.js`) | "€ ****": the currency stays, the figure and its sign go |
+| A runway | `formatRunway(r)` (`js/charges.js`) | `{ value: '****', unit }` |
+| A business count (customers, subscribers, sales) | `formatCount(n)` | "****" |
+| Free text that may hold figures (an AI answer, a message) | `maskText(text)` | amounts, numbers of 3 digits or more and counted things ("45 days") become "****" |
+| An amount field in a form | `v-amount` on the `<input>`, after `v-model` (also on `:value` inputs; `<formula-input>` already has it) | shows "****", read-only; an empty field stays empty; saving keeps the real value |
+| A chart | nothing to do: every `new Chart(...)` goes through the mask | no value axis labels, "****" in tooltips; the shapes stay |
+| Anything else that gives a figure away (a bar's length, a date when cash runs out, a red/green colour for a sign) | `confidential.value` and `MASK` | hide it or show `MASK` yourself |
+
+* Never build a figure with `toFixed()`, `toLocaleString()` or `/ 100` for the screen: it won't be hidden. Use the helpers above.
+* `formatCentsPlain()` ignores the mode. Use it only for what never reaches the screen (what the assistant is told).
+* The page is rebuilt when the mode changes (the `<router-view>` key in `index.html`), so text computed once at load (a toast, a chart, a description) is redrawn with the mode. Open forms close.
+* CSV exports and other downloaded files are not affected.
+* Check a new page with the mode on: no figure, total, count, runway or chart value should be readable.
 
 ### Charts
 

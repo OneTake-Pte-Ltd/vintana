@@ -219,7 +219,7 @@ export default {
         </div>
         <div>
           <label for="funding-amount" class="block text-sm font-medium text-gray-700 mb-1">Amount ({{ currency }})</label>
-          <input id="funding-amount" v-model="form.amount" type="number" step="0.01" min="0" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="0.00"/>
+          <input id="funding-amount" v-model="form.amount" v-amount type="number" step="0.01" min="0" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="0.00"/>
         </div>
         <div>
           <label for="funding-notes" class="block text-sm font-medium text-gray-700 mb-1">Notes</label>
