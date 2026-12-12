@@ -2,10 +2,11 @@ import { getCredentials } from '../js/db.js';
 import { formatCentsPlain, monthLabelFull } from '../js/utils.js';
 import { loadHeadlineMetrics } from '../js/metrics.js';
 import {
-  assistantChoice, DEFAULT_RELAY_URL,
+  assistantChoice,
   snapshotPage, hashText, streamChat, renderMarkdown,
 } from '../js/assistant.js';
 import { maskText } from '../js/confidential.js';
+import { hasRelay } from '../js/relay.js';
 
 const EXAMPLES = [
   'What stands out on this page?',
@@ -40,7 +41,8 @@ export default {
 
     const choice = computed(() => assistantChoice(settings.value));
     const modelLabel = computed(() => choice.value.model || 'No model chosen');
-    const relayUrl = computed(() => settings.value?.assistant_relay_url || DEFAULT_RELAY_URL);
+    const relayUrl = computed(() => settings.value?.assistant_relay_url);
+    const relaySet = computed(() => hasRelay(settings.value));
     const scenarioName = computed(() => scenarios.value.find(s => s.id === scenarioId.value)?.name || 'Base');
     const pageTitle = () => (document.querySelector('main h1')?.textContent.trim() || 'this page').replace(/"/g, "'");
 
@@ -160,7 +162,7 @@ export default {
     watch(() => route.path, () => { if (busy.value) stop(); });
 
     return {
-      open, input, busy, convo, modelLabel, scrollEl, inputEl, EXAMPLES,
+      open, input, busy, convo, modelLabel, scrollEl, inputEl, EXAMPLES, settings, relaySet,
       toggle, reset, send, stop, onEnter, renderMarkdown, maskText,
     };
   },
@@ -188,7 +190,8 @@ export default {
         </div>
 
         <div ref="scrollEl" class="flex-1 overflow-y-auto px-4 py-4 space-y-4">
-          <div v-if="!convo.display.length" class="text-sm text-gray-500 space-y-3">
+          <no-relay-note v-if="settings && !relaySet"></no-relay-note>
+          <div v-else-if="!convo.display.length" class="text-sm text-gray-500 space-y-3">
             <p>Ask a question about what this page shows. The assistant also knows the company description from Settings and this month's cash, burn and revenue.</p>
             <div class="flex flex-col items-start gap-2">
               <button v-for="q in EXAMPLES" :key="q" @click="send(q)" :disabled="busy"
@@ -214,7 +217,7 @@ export default {
             <textarea ref="inputEl" v-model="input" @keydown.enter="onEnter" rows="2" placeholder="Ask about this page..."
               class="flex-1 resize-none px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
             <button v-if="busy" @click="stop" class="px-3 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">Stop</button>
-            <button v-else @click="send()" :disabled="!input.trim()" class="px-3 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-40">Send</button>
+            <button v-else @click="send()" :disabled="!input.trim() || (settings && !relaySet)" class="px-3 py-2 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-40">Send</button>
           </div>
           <p class="mt-1.5 text-[11px] text-gray-400">Enter to send, Shift+Enter for a new line. Answers can be wrong; check important figures.</p>
         </div>

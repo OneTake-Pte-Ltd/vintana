@@ -8,9 +8,9 @@
  *   openai  any OpenAI-compatible API (OpenRouter, DeepInfra, Together, a vLLM server...). Its answer stream is
  *           translated into Anthropic's event format, so the app reads both the same way.
  *
- * DEPLOYMENT: Bunny script 101199 at https://assistant.vintana.onetake.ai. Deployed by
- *   .github/workflows/deploy-assistant-relay.yml on every change to this file pushed to main.
- *   The app reads the relay address from the settings table (Settings > Assistant).
+ * DEPLOYMENT: one Bunny Edge Script per company, each with its own secrets, so one company's keys never serve
+ *   another's database. Deployed by .github/workflows/deploy-assistant-relay.yml on every change to this file
+ *   pushed to main. Each company's database holds its relay's address (Settings > Assistant); the code names none.
  *
  * SECRETS (Bunny dashboard):
  *   ANTHROPIC_API_KEY       for the claude provider
@@ -34,8 +34,9 @@
  *   HOTMART_BASIC           } Hotmart.
  *   DB_TOKEN_RW_SHA256   SHA-256 (hex) of the read-write Turso token   } at least one; Settings > Assistant >
  *   DB_TOKEN_RO_SHA256   SHA-256 (hex) of the read-only Turso token    } "Show my token's fingerprint" gives it
- *   ALLOWED_ORIGINS      optional, comma-separated, replaces the default https://vintana.onetake.ai
- *                        (add e.g. http://localhost:8000 to test a local copy of the app)
+ *   ALLOWED_ORIGINS      required, comma-separated: the addresses the app is served from, e.g.
+ *                        https://vintana.example.com (add http://localhost:8000 to test a local copy).
+ *                        Without it, every request from a browser is refused.
  *   Only fingerprints are stored here, never the tokens: a leak of these secrets gives no database access.
  *   When a Turso token is rotated, replace its fingerprint here too, or the assistant stops answering.
  *
@@ -92,7 +93,6 @@ import * as BunnySDK from "https://esm.sh/@bunny.net/edgescript-sdk@0.11.2";
 
 const ANTHROPIC_URL     = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_VERSION = '2026-10-21';
-const DEFAULT_ORIGINS   = ['https://vintana.onetake.ai'];
 const MAX_BODY_BYTES    = 3 * 1024 * 1024;
 const MAX_MESSAGES      = 60;
 const MAX_TOKENS        = 16000;
@@ -126,8 +126,7 @@ function checkModel(provider: Provider | null, model: unknown, origin: string | 
 }
 
 const allowedOrigins = (): string[] => {
-  const list = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
-  return list.length ? list : DEFAULT_ORIGINS;
+  return (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
 };
 
 const corsHeaders = (origin: string | null): Record<string, string> => {

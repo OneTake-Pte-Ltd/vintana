@@ -7,7 +7,7 @@
 // and past months keep their values. It is rewritten when an expense is saved, after a ProfitWell sync, when growth
 // rates change, when payroll changes, and once a day when the app opens.
 
-import { query, batch } from './db.js';
+import { query, batch, perDatabaseKey } from './db.js';
 import { loadMrrSeries } from './profitwell.js';
 import { loadScenarioEmployees, employeeCost, isEmployedIn } from './payroll.js';
 import { evalFormulaExact } from './formula.js';
@@ -168,11 +168,11 @@ export async function recomputeComputedExpenses(itemIds = null) {
   return todo.length;
 }
 
-// Once a day per browser, so formulas follow the months as they pass
+// Once a day per browser and database, so formulas follow the months as they pass
 export async function recomputeDaily() {
   const today = new Date().toISOString().slice(0, 10);
-  try { if (localStorage.getItem(DAILY_KEY) === today) return false; } catch { /* storage unavailable: run */ }
+  try { if (localStorage.getItem(perDatabaseKey(DAILY_KEY)) === today) return false; } catch { /* storage unavailable: run */ }
   await recomputeComputedExpenses();
-  try { localStorage.setItem(DAILY_KEY, today); } catch { /* storage unavailable */ }
+  try { localStorage.setItem(perDatabaseKey(DAILY_KEY), today); } catch { /* storage unavailable */ }
   return true;
 }

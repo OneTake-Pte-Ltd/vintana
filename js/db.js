@@ -54,6 +54,13 @@ export function clearCredentials() {
   localStorage.removeItem(DB_TOKEN_KEY);
 }
 
+// A browser-storage key for something that belongs to the database logged in to, not to the browser (a daily job,
+// a queue of files), so another company's database in the same browser keeps its own.
+export function perDatabaseKey(key) {
+  const host = getCredentials().url.replace(/^https:\/\//, '');
+  return host ? `${key}:${host}` : key;
+}
+
 export function hasCredentials() {
   const { url, token } = getCredentials();
   return !!(url && token);

@@ -8,9 +8,9 @@ import { query, batch, getCredentials } from './db.js';
 import { getBaseScenarioId, getSettings, updateSettings } from './schema.js';
 import { currentMonth, addMonths, prevMonth, monthDiff, getReportingCurrency } from './utils.js';
 import { getRate } from './bank.js';
+import { relayBase, NO_RELAY, NO_RELAY_MESSAGE } from './relay.js';
 
 export const UNASSIGNED_LINE = { id: 0, name: 'Unassigned', family_id: null, sort_order: 1e9 };
-const DEFAULT_RELAY_URL = 'https://assistant.vintana.onetake.ai';
 const PLAN_METRICS = ['recurring_revenue', 'active_customers', 'new_recurring_revenue', 'churned_recurring_revenue'];
 const PLAN_LIMIT = 150; // ProfitWell returns at most this many plan ids
 const TREND_MONTHS = 3;
@@ -24,13 +24,14 @@ export class ProfitwellError extends Error {
 const MESSAGES = {
   NOT_CONFIGURED: 'The relay has no ProfitWell token. Add PROFITWELL_API_TOKEN to the relay secrets (Settings > Products).',
   UNAUTHORIZED: 'The relay does not recognise this database token. In Settings > Assistant, show the token fingerprint and add it to the relay secrets.',
-  ORIGIN_NOT_ALLOWED: 'The relay does not accept requests from this address.',
+  ORIGIN_NOT_ALLOWED: 'The relay does not accept requests from this address. Add it to ALLOWED_ORIGINS in the relay secrets.',
   METHOD_NOT_ALLOWED: 'The relay does not have the ProfitWell route yet. Deploy the latest relay script.',
 };
 
 async function relayCall(relayUrl, body) {
   const { token } = getCredentials();
-  const base = (relayUrl || DEFAULT_RELAY_URL).replace(/\/+$/, '');
+  const base = relayBase(relayUrl);
+  if (!base) throw new ProfitwellError(NO_RELAY, NO_RELAY_MESSAGE);
   let resp;
   try {
     resp = await fetch(`${base}/v1/profitwell`, {
@@ -242,7 +243,7 @@ export async function loadMrrTotals(scenarioId, from, to) {
   return (await loadMrrSeries(scenarioId, from, to)).totals;
 }
 
-// Runs a background sync on app load when one is due. Silent when the relay isn't set up for ProfitWell.
+// Runs a background sync on app load when one is due. Silent when there is no relay or it isn't set up for ProfitWell.
 export async function autoSync(settings, toast) {
   if (!settings || !syncDue(settings)) return false;
   try {
@@ -250,7 +251,7 @@ export async function autoSync(settings, toast) {
     toast?.(`ProfitWell synced: ${r.plans} plans`, 'success');
     return true;
   } catch (e) {
-    if (e.code !== 'NOT_CONFIGURED' && e.code !== 'METHOD_NOT_ALLOWED') toast?.('ProfitWell sync failed: ' + e.message, 'error');
+    if (![NO_RELAY, 'NOT_CONFIGURED', 'METHOD_NOT_ALLOWED'].includes(e.code)) toast?.('ProfitWell sync failed: ' + e.message, 'error');
     return false;
   }
 }

@@ -8,13 +8,13 @@
 import { query, batch, getCredentials } from './db.js';
 import { getBaseScenarioId, getSettings, updateSettings } from './schema.js';
 import { getRate } from './bank.js';
+import { relayBase, NO_RELAY, NO_RELAY_MESSAGE } from './relay.js';
 import { currentMonth, nextMonth, addMonths, getReportingCurrency } from './utils.js';
 import {
   PLATFORMS, PLATFORM_LABELS, CYCLES, DEFAULT_CHURN, payoutSettings, chargesNeededFrom, projectCharges, groupSettlements,
   settle, addDays, localToday, dayToDate, settlementDay,
 } from './payouts.js';
 
-const DEFAULT_RELAY_URL = 'https://assistant.vintana.onetake.ai';
 const MAX_PAGES = 100;
 const PADDLE_AMOUNTS_BATCH = 25;
 const MAX_HISTORY_MONTHS = 13; // charges are never read further back than this
@@ -25,12 +25,13 @@ export class SubscriptionsError extends Error {
 
 const MESSAGES = {
   UNAUTHORIZED: 'The relay does not recognise this database token. In Settings > Assistant, show the token fingerprint and add it to the relay secrets.',
-  ORIGIN_NOT_ALLOWED: 'The relay does not accept requests from this address.',
+  ORIGIN_NOT_ALLOWED: 'The relay does not accept requests from this address. Add it to ALLOWED_ORIGINS in the relay secrets.',
   METHOD_NOT_ALLOWED: 'The relay does not have the subscriptions route yet. Deploy the latest relay script.',
 };
 
 async function relayCall(relayUrl, body) {
-  const base = (relayUrl || DEFAULT_RELAY_URL).replace(/\/+$/, '');
+  const base = relayBase(relayUrl);
+  if (!base) throw new SubscriptionsError(NO_RELAY, NO_RELAY_MESSAGE);
   let resp;
   try {
     resp = await fetch(`${base}/v1/subscriptions`, {
@@ -187,6 +188,7 @@ export function syncSubscriptions() {
 async function doSync() {
   const settings = await getSettings();
   const relayUrl = settings?.assistant_relay_url;
+  if (!relayBase(relayUrl)) throw new SubscriptionsError(NO_RELAY, NO_RELAY_MESSAGE);
   const cfgs = payoutSettings(settings?.payout_settings);
   const state = syncState(settings);
   const platforms = { ...(state.platforms || {}) };
@@ -224,7 +226,7 @@ export function subsSyncDue(settings) {
   return !at || localToday(new Date(at)) < localToday();
 }
 
-// Background sync on app load, once a day. Silent when no platform is set up in the relay.
+// Background sync on app load, once a day. Silent when there is no relay or no platform is set up in it.
 export async function autoSyncSubscriptions(settings, toast) {
   if (!settings || !subsSyncDue(settings)) return false;
   try {
@@ -233,7 +235,7 @@ export async function autoSyncSubscriptions(settings, toast) {
     if (failed.length) toast?.(`Subscription sync failed for ${failed.map(([p]) => PLATFORM_LABELS[p]).join(', ')}. See Settings > Subscription platforms.`, 'error');
     return Object.values(result).some(r => r.configured && !r.error);
   } catch (e) {
-    if (!['METHOD_NOT_ALLOWED', 'NOT_CONFIGURED'].includes(e.code)) toast?.('Subscription sync failed: ' + e.message, 'error');
+    if (![NO_RELAY, 'METHOD_NOT_ALLOWED', 'NOT_CONFIGURED'].includes(e.code)) toast?.('Subscription sync failed: ' + e.message, 'error');
     return false;
   }
 }
