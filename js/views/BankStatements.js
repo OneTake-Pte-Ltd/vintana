@@ -1,4 +1,4 @@
-import { query, execute } from '../db.js';
+import { query, execute, perDatabaseKey } from '../db.js';
 import { getBaseScenarioId } from '../schema.js';
 import { formatCents, monthLabelFull, getReportingCurrency } from '../utils.js';
 import { loadAccounts, accountLabel } from '../bank.js';
@@ -105,9 +105,9 @@ export default {
 
     // Files dropped before a reload that were never read: the PDFs are gone, so the person drops them again
     const unreadNotice = ref([]);
-    try { unreadNotice.value = JSON.parse(localStorage.getItem(UNREAD_KEY) || '[]'); } catch { unreadNotice.value = []; }
+    try { unreadNotice.value = JSON.parse(localStorage.getItem(perDatabaseKey(UNREAD_KEY)) || '[]'); } catch { unreadNotice.value = []; }
     watch(() => queue.filter(i => i.status === 'queued' || i.status === 'reading').map(i => i.name), names => {
-      try { localStorage.setItem(UNREAD_KEY, JSON.stringify(names)); } catch { /* storage unavailable */ }
+      try { localStorage.setItem(perDatabaseKey(UNREAD_KEY), JSON.stringify(names)); } catch { /* storage unavailable */ }
     });
 
     // --- Drafts: statements read but not saved are kept in the database (never the PDF), so a reload keeps them ---
@@ -169,7 +169,7 @@ export default {
     };
     const dismissUnread = () => {
       unreadNotice.value = [];
-      try { localStorage.setItem(UNREAD_KEY, JSON.stringify(queue.filter(i => i.status === 'queued' || i.status === 'reading').map(i => i.name))); } catch { /* storage unavailable */ }
+      try { localStorage.setItem(perDatabaseKey(UNREAD_KEY), JSON.stringify(queue.filter(i => i.status === 'queued' || i.status === 'reading').map(i => i.name))); } catch { /* storage unavailable */ }
     };
     const readAnyway = item => { item.status = 'queued'; item.error = ''; pump(); };
     const clearFinished = () => {

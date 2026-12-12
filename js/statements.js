@@ -18,7 +18,7 @@ import { loadScenarioEmployees, employeeCost, isPaidIn, workMonthOf } from './pa
 import { respreadExpense, applyExpensePeriod, uniqueAlias } from './expenses.js';
 import { loadBudgetLines, hasLineSchedules, lineSchedule, lineAmount, formulaContexts, recomputeComputedExpenses } from './budget.js';
 import { loadAccounts, getRate, convert, monthEnd, accountLabel } from './bank.js';
-import { streamChat, AssistantError, assistantChoice, DEFAULT_RELAY_URL } from './assistant.js';
+import { streamChat, AssistantError, assistantChoice } from './assistant.js';
 import { pdfToMarkdown } from './pdfText.js';
 
 export const MAX_PDF_BYTES = 24 * 1024 * 1024; // base64 adds a third; the request limit is 32 MB
@@ -112,7 +112,7 @@ export async function readStatement(file, settings, context, signal, onProgress 
   try {
     result = await streamChat({
       onText,
-      relayUrl: settings?.assistant_relay_url || DEFAULT_RELAY_URL,
+      relayUrl: settings?.assistant_relay_url,
       token: getCredentials().token,
       path: '/v1/statement',
       body,

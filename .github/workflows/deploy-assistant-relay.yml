@@ -1,11 +1,15 @@
 name: Deploy Assistant Relay Edge Script
 
-# Bunny script 101199 (https://assistant.vintana.onetake.ai).
-# Authenticates with the script's deploy key (Bunny dashboard > Edge Scripting > the script > Deployments),
-# stored in this repository as the Actions secret BUNNY_ASSISTANT_DEPLOY_KEY. The key ties the deploy to the
-# script, not to a repository, so the script's linked GitHub repo doesn't matter.
-# The relay's own secrets (API key, token fingerprints) live in the Bunny dashboard: see the header of
-# edge-scripts/assistant-relay.ts.
+# Each company has its own relay: a Bunny Edge Script with its own secrets (API keys, token fingerprints, allowed
+# origins; see the header of edge-scripts/assistant-relay.ts). This workflow publishes the same file to each one.
+# A deploy key (Bunny dashboard > Edge Scripting > the script > Deployments) ties a deploy to its script, not to a
+# repository, so the script's linked GitHub repo doesn't matter.
+#
+# Relays:
+#   first   script 101199, deploy key in the Actions secret BUNNY_ASSISTANT_DEPLOY_KEY
+#   second  script ID in the Actions variable BUNNY_ASSISTANT_2_SCRIPT_ID, deploy key in the Actions secret
+#           BUNNY_ASSISTANT_DEPLOY_KEY_2. Skipped while the variable is not set.
+# To add another company, add an entry to the matrix below with its own variable and secret names.
 
 on:
   push:
@@ -20,23 +24,45 @@ permissions:
 
 jobs:
   update-script:
+    name: Deploy the ${{ matrix.relay }} relay
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - relay: first
+            script_id: '101199'
+            deploy_key_secret: BUNNY_ASSISTANT_DEPLOY_KEY
+          - relay: second
+            script_id: ${{ vars.BUNNY_ASSISTANT_2_SCRIPT_ID }}
+            deploy_key_secret: BUNNY_ASSISTANT_DEPLOY_KEY_2
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Check the deploy key is set
+      - name: Check the script ID and deploy key are set
+        id: check
         env:
-          DEPLOY_KEY: ${{ secrets.BUNNY_ASSISTANT_DEPLOY_KEY }}
+          SCRIPT_ID: ${{ matrix.script_id }}
+          DEPLOY_KEY: ${{ secrets[matrix.deploy_key_secret] }}
+          KEY_NAME: ${{ matrix.deploy_key_secret }}
         run: |
+          if [ -z "$SCRIPT_ID" ]; then
+            echo "::notice::The ${{ matrix.relay }} relay has no script ID yet; skipped."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -z "$DEPLOY_KEY" ]; then
-            echo "::error::Add the script's Bunny deploy key as the repository secret BUNNY_ASSISTANT_DEPLOY_KEY"
+            echo "::error::Add the script's Bunny deploy key as the repository secret $KEY_NAME"
             exit 1
           fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
 
       - name: Publish the script to Bunny
+        if: steps.check.outputs.ready == 'true'
         uses: "BunnyWay/actions/deploy-script@main"
         with:
-          script_id: 101199
-          deploy_key: ${{ secrets.BUNNY_ASSISTANT_DEPLOY_KEY }}
+          script_id: ${{ matrix.script_id }}
+          deploy_key: ${{ secrets[matrix.deploy_key_secret] }}
           file: "edge-scripts/assistant-relay.ts"

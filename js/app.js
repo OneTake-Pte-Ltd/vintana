@@ -38,6 +38,7 @@ import CardsView from './views/Cards.js';
 import PayablesView from './views/Payables.js';
 import AssistantPanel from '../components/AssistantPanel.js';
 import InlineEdit from '../components/InlineEdit.js';
+import NoRelayNote from '../components/NoRelayNote.js';
 import SettingsView from './views/Settings.js';
 
 installChartMask();
@@ -281,6 +282,7 @@ app.component('edit-hint', EditHint);
 app.component('formula-input', FormulaInput);
 app.component('assistant-panel', AssistantPanel);
 app.component('inline-edit', InlineEdit);
+app.component('no-relay-note', NoRelayNote);
 app.directive('amount', amountDirective);
 
 app.use(router);

@@ -15,7 +15,7 @@ const DDL = [
     fiscal_year_start INTEGER NOT NULL DEFAULT 1,
     actuals_through   TEXT,
     dept_mapping      TEXT DEFAULT '{}',
-    assistant_relay_url TEXT DEFAULT 'https://assistant.vintana.onetake.ai',
+    assistant_relay_url TEXT,
     assistant_model   TEXT DEFAULT 'claude-opus-5-5',
     company_context   TEXT,
     payroll_pay_day   INTEGER,
@@ -414,7 +414,7 @@ export async function runMigrations() {
 // Upgrades only add tables, nullable columns and rows: existing data is never changed.
 const ADDED_COLUMNS = {
   settings: {
-    assistant_relay_url: "TEXT DEFAULT 'https://assistant.vintana.onetake.ai'",
+    assistant_relay_url: 'TEXT',
     assistant_model: "TEXT DEFAULT 'claude-opus-5-5'",
     company_context: 'TEXT',
     payroll_pay_day: 'INTEGER',

@@ -10,6 +10,7 @@ Financial planning app for OneTake AI: expenses, payroll, revenue, cash, P&L, fu
 * `components/*.js`: shared components (`AppModal`, `SortTh`, `EditHint`, `SearchInput`, `InlineEdit`, `ExpenseModal`, `EmployeeModal`...).
 * `js/*.js`: data and logic (`db.js` talks to the database, `schema.js` holds the tables, `expenses.js`, `cards.js`, `budget.js`...).
 * The database is libSQL, reached over its HTTP API from the browser. Amounts are stored in cents (integers). Months are `YYYY-MM` text.
+* One deployment serves several companies: each has its own database (chosen at login) and its own relay (`edge-scripts/assistant-relay.ts`, one Bunny Edge Script per company, its address saved in Settings > Assistant). The code names no company's domain or relay address; something stored in the browser that belongs to one company's data uses `perDatabaseKey()` (`js/db.js`).
 * A comment at the top of each file says what it is for; comments explain why, not what.
 
 ## Dependencies

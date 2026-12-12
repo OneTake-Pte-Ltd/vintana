@@ -1,13 +1,13 @@
 // Assistant: reads what the current page shows and talks to a model through the Vintana relay
 // (edge-scripts/assistant-relay.ts): Claude, or any OpenAI-compatible API. The relay holds the API keys; the
 // browser only proves it has a valid database token.
+import { relayBase as cleanBase, NO_RELAY, NO_RELAY_MESSAGE } from './relay.js';
 
 export const PROVIDERS = [
   { id: 'claude', label: 'Claude (Anthropic)' },
   { id: 'openai', label: 'OpenAI-compatible' },
 ];
 export const DEFAULT_MODEL = 'claude-opus-5-5';
-export const DEFAULT_RELAY_URL = 'https://assistant.vintana.onetake.ai';
 
 // Provider and model chosen in Settings. The Claude model and the OpenAI-compatible model are kept apart, so
 // switching provider back and forth keeps both.
@@ -17,7 +17,11 @@ export function assistantChoice(settings) {
   return { provider, model };
 }
 
-const relayBase = url => (url || DEFAULT_RELAY_URL).replace(/\/+$/, '');
+const relayBase = url => {
+  const base = cleanBase(url);
+  if (!base) throw new AssistantError(NO_RELAY, NO_RELAY_MESSAGE);
+  return base;
+};
 
 async function relayError(resp) {
   let body = {};
@@ -128,7 +132,7 @@ const RELAY_ERRORS = {
   MODEL_NOT_ALLOWED: 'No model is chosen, or the relay does not accept this one. Pick a model in Settings > Assistant.',
   BAD_REQUEST: 'The relay refused the request.',
   TOO_LARGE: 'Too much data to send in one request. For a page, narrow the date range; for a statement, the PDF is too large.',
-  ORIGIN_NOT_ALLOWED: 'The relay does not accept requests from this address.',
+  ORIGIN_NOT_ALLOWED: 'The relay does not accept requests from this address. Add it to ALLOWED_ORIGINS in the relay secrets.',
 };
 
 export class AssistantError extends Error {

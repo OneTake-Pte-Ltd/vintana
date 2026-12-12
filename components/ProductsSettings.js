@@ -6,6 +6,7 @@ import { getSettings, updateSettings } from '../js/schema.js';
 import { syncProfitwell, loadProducts, lastActualMonth, UNASSIGNED_LINE } from '../js/profitwell.js';
 import { recomputeComputedExpenses } from '../js/budget.js';
 import { useSort } from '../js/sort.js';
+import { hasRelay } from '../js/relay.js';
 
 export default {
   name: 'ProductsSettings',
@@ -162,6 +163,7 @@ export default {
       CURRENCIES, families, lines, plans, lastMrr, settings, syncing, selected, bulkLine, newFamily, newLine,
       lastSync, syncNow, setPwCurrency, addFamily, renameFamily, deleteFamily, addLine, renameLine, setLineFamily,
       deleteLine, moveLine, setPlanLine, moveSelected, allSelected, toggleAll, familyOptions, lineOptions,
+      hasRelay,
       familyName, lineName, plansOf, grouped, formatCents, lastActualMonth, planSearch, planSort, shownPlans, shownMrr,
     };
   },
@@ -187,6 +189,7 @@ export default {
             </select>
           </label>
         </div>
+        <no-relay-note v-if="settings && !hasRelay(settings)" class="mt-3"></no-relay-note>
         <p v-if="settings?.profitwell_sync_note" class="mt-3 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">{{ settings.profitwell_sync_note }}</p>
         <p class="mt-3 text-xs text-gray-500">
           The relay needs the ProfitWell <em>private</em> API token as the secret <code>PROFITWELL_API_TOKEN</code> in the Bunny dashboard

@@ -3,7 +3,8 @@ import { CURRENCIES, monthLabelFull, currentMonth, prevMonth } from '../utils.js
 import { PLATFORMS, PLATFORM_LABELS, payoutSettings, describeWindow, localToday } from '../payouts.js';
 import { syncSubscriptions, syncState, cacheSummary, diagnosePlatform } from '../subscriptions.js';
 import { loadCategoryLookups, categoryOptions } from '../expenses.js';
-import { PROVIDERS, DEFAULT_MODEL, DEFAULT_RELAY_URL, sha256Hex, fetchModels, relayHealth } from '../assistant.js';
+import { PROVIDERS, DEFAULT_MODEL, sha256Hex, fetchModels, relayHealth } from '../assistant.js';
+import { relayBase } from '../relay.js';
 import { getSettings, updateSettings, resetAllData } from '../schema.js';
 import { DEFAULT_DEPT_MAPPING } from '../payroll.js';
 import {
@@ -69,7 +70,7 @@ export default {
   name: 'SettingsView',
   components: { SettingsSection, SaveBar, ProductsSettings },
   setup() {
-    const { ref, computed, onMounted, onBeforeUnmount, inject, nextTick } = Vue;
+    const { ref, computed, watch, onMounted, onBeforeUnmount, inject, nextTick } = Vue;
     const router = VueRouter.useRouter();
     const route = VueRouter.useRoute();
     const toast = inject('toast');
@@ -101,7 +102,6 @@ export default {
       try {
         settings.value = await getSettings();
         if (settings.value) {
-          settings.value.assistant_relay_url ||= DEFAULT_RELAY_URL;
           settings.value.assistant_model ||= DEFAULT_MODEL;
           settings.value.assistant_provider = settings.value.assistant_provider === 'openai' ? 'openai' : 'claude';
           settings.value.assistant_openai_model ||= null;
@@ -125,8 +125,16 @@ export default {
       const wanted = String(route.query.section || '');
       if (wanted) {
         await nextTick();
-        if (document.getElementById('settings-' + wanted)) toggleSection(wanted);
+        if (document.getElementById('settings-' + wanted)) await toggleSection(wanted);
+        router.replace({ query: {} });
       }
+    });
+    // The same link from a section of this page (the "No relay" notes) only changes the query. The query is then
+    // removed, so the next link changes it again.
+    watch(() => route.query.section, async wanted => {
+      if (!wanted) return;
+      if (openSection.value !== wanted && document.getElementById('settings-' + wanted)) await toggleSection(String(wanted));
+      router.replace({ query: {} });
     });
 
     // --- Sections whose changes wait for Save: Company, Department mapping, Assistant ---
@@ -145,6 +153,8 @@ export default {
     const isDirty = id => !!settings.value && id in savedState.value && savedState.value[id] !== SNAPSHOTS[id]();
     const dirtySection = computed(() => Object.keys(SNAPSHOTS).find(isDirty) || null);
     const savedValues = id => JSON.parse(savedState.value[id] || 'null');
+    // The relay address as saved, not as being typed: the other sections call the saved one
+    const savedRelay = computed(() => relayBase((savedValues('assistant') || settings.value)?.assistant_relay_url));
 
     const discard = (id) => {
       const before = savedValues(id);
@@ -176,7 +186,7 @@ export default {
           platformForm.value = clean;
         } else if (id === 'assistant') {
           const fields = {
-            assistant_relay_url: (settings.value.assistant_relay_url || '').trim() || DEFAULT_RELAY_URL,
+            assistant_relay_url: relayBase(settings.value.assistant_relay_url) || null,
             assistant_provider: settings.value.assistant_provider,
             assistant_model: settings.value.assistant_model || DEFAULT_MODEL,
             assistant_openai_model: settings.value.assistant_openai_model || null,
@@ -273,7 +283,7 @@ export default {
         subcategories: `${nSubs} sub-categor${nSubs === 1 ? 'y' : 'ies'} across ${expCategories.value.length} categories`,
         products: productsSummary.value,
         mapping: `${mapping.length} department${mapping.length === 1 ? '' : 's'} mapped to P&L categories`,
-        assistant: [providerLabel, model, assistant.company_context ? 'Company description set' : 'No company description yet'].filter(Boolean).join(' · '),
+        assistant: [savedRelay.value ? '' : 'No relay set up', providerLabel, model, assistant.company_context ? 'Company description set' : 'No company description yet'].filter(Boolean).join(' · '),
         csv: 'Import or export expenses and payroll as CSV files',
         data: 'Back up or restore all data as a JSON file',
         danger: 'Reset all data or disconnect this browser',
@@ -469,9 +479,9 @@ export default {
     const platformSyncing = ref(false);
     const loadPlatforms = async () => {
       platformCounts.value = await cacheSummary().catch(() => ({}));
+      if (!savedRelay.value) { platformHealth.value = null; return; }
       try {
-        const base = (settings.value?.assistant_relay_url || DEFAULT_RELAY_URL).replace(/\/+$/, '');
-        const h = await (await fetch(base + '/health')).json();
+        const h = await (await fetch(savedRelay.value + '/health')).json();
         platformHealth.value = h.subscriptions || { paddle: false, hotmart: false, airwallex: false };
       } catch { platformHealth.value = null; }
     };
@@ -537,9 +547,9 @@ export default {
     const liveRefreshing = ref(false);
     const loadLive = async () => {
       liveRows.value = await cachedLiveBalances();
+      if (!savedRelay.value) { liveConfigured.value = null; return; }
       try {
-        const base = (settings.value?.assistant_relay_url || DEFAULT_RELAY_URL).replace(/\/+$/, '');
-        const h = await (await fetch(base + '/health')).json();
+        const h = await (await fetch(savedRelay.value + '/health')).json();
         liveConfigured.value = { wise: !!h.wise, airwallex: !!h.airwallex };
       } catch { liveConfigured.value = null; }
     };
@@ -669,6 +679,7 @@ export default {
 
     const loadHealth = async () => {
       healthError.value = '';
+      if (!savedRelay.value) { providerHealth.value = null; return; }
       try { providerHealth.value = await relayHealth(settings.value?.assistant_relay_url); }
       catch (e) { providerHealth.value = null; healthError.value = e.message; }
     };
@@ -730,7 +741,7 @@ export default {
       formatCount,
       settings, loading, saving, months, categories,
       isDirty, dirtySection, discard, saveSection, leaveDialog, answerLeave,
-      openSection, toggleSection, justSaved, summaries, productsSaved,
+      openSection, toggleSection, justSaved, summaries, productsSaved, savedRelay,
       deptEntries, addDeptEntry, removeDeptEntry,
       exportData, importData,
       csvKinds, csvBusy, csvErrors, exportCsv, importCsv,
@@ -799,9 +810,10 @@ export default {
         <settings-section id="platforms" title="Subscription platforms" :summary="summaries.platforms" :open="openSection === 'platforms'" :dirty="isDirty('platforms')" @toggle="toggleSection('platforms')">
           <p class="text-sm text-gray-500 mb-4">
             Vintana reads the active subscriptions and recent sales of Paddle, Hotmart and Airwallex once a day, then projects when each
-            platform pays OneTake: the Cash Calendar, the runway and the Cashflow forecast use these settlements. Amounts exclude VAT.
+            platform pays {{ settings.company_name || 'the company' }}: the Cash Calendar, the runway and the Cashflow forecast use these settlements. Amounts exclude VAT.
             Churn rates are set per scenario on the Cashflow page.
           </p>
+          <no-relay-note v-if="!savedRelay" class="mb-4"></no-relay-note>
           <div class="flex items-center justify-between gap-3 flex-wrap rounded-lg border border-gray-100 bg-gray-50 px-3 py-3 text-sm mb-6">
             <div class="space-y-1">
               <div v-for="p in PLATFORMS" :key="p" class="text-xs text-gray-600">
@@ -840,7 +852,7 @@ export default {
             <div v-for="p in PLATFORMS" :key="p">
               <h3 class="text-sm font-semibold text-gray-900 mb-2">{{ PLATFORM_LABELS[p] }}</h3>
               <p v-if="platformForm[p].mode === 'monthly'" class="text-sm text-gray-700 leading-8">
-                We receive on OneTake's bank account, on day
+                We receive on {{ settings.company_name || 'the company' }}'s bank account, on day
                 <input type="number" min="1" max="31" step="1" v-model.number="platformForm[p].day" :aria-label="PLATFORM_LABELS[p] + ': day of the month of the settlement'"
                   class="w-16 mx-1 px-2 py-0.5 text-sm text-right border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
                 of the month, a settlement for all the sales that were charged to customers more than
@@ -849,7 +861,7 @@ export default {
                 days ago.
               </p>
               <p v-else class="text-sm text-gray-700 leading-8">
-                We receive on OneTake's bank account a settlement for each sale,
+                We receive on {{ settings.company_name || 'the company' }}'s bank account a settlement for each sale,
                 <input type="number" min="0" max="60" step="1" v-model.number="platformForm[p].delay" :aria-label="PLATFORM_LABELS[p] + ': days between a sale and its settlement'"
                   class="w-16 mx-1 px-2 py-0.5 text-sm text-right border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
                 days after it was charged to the customer.
@@ -906,7 +918,8 @@ export default {
               </div>
               <button @click="refreshLive" :disabled="liveRefreshing" class="px-3 py-1.5 text-xs rounded-md bg-white border border-gray-200 hover:bg-gray-100 disabled:opacity-50">{{ liveRefreshing ? 'Refreshing...' : 'Refresh now' }}</button>
             </div>
-            <p v-if="liveError" class="text-xs text-red-600 mt-2">{{ liveError }}</p>
+            <no-relay-note v-if="!savedRelay" class="mt-2"></no-relay-note>
+            <p v-else-if="liveError" class="text-xs text-red-600 mt-2">{{ liveError }}</p>
             <p class="text-xs text-gray-500 mt-2">Today's balances from Wise and Airwallex replace the last month-end balance for cash and runway (homepage, Cashflow). An account whose bank name contains "Wise" or "Airwallex" is matched by currency; click "Live" under an account to choose another balance or none. To connect them, add these secrets to the relay (Bunny): <code>WISE_API_TOKEN</code> (a read-only API token from Wise), and <code>AIRWALLEX_CLIENT_ID</code> with <code>AIRWALLEX_API_KEY</code> (a key restricted to reading balances).</p>
           </div>
           <form @submit.prevent="addAccount" class="flex items-center gap-3 mt-4 flex-wrap">
@@ -1024,7 +1037,11 @@ export default {
 
             <div>
               <label for="relay-url" class="block text-sm font-medium text-gray-700 mb-1">Relay address</label>
-              <input id="relay-url" v-model="settings.assistant_relay_url" type="url" class="w-full px-3 py-2 text-sm font-mono border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
+              <p v-if="!savedRelay" class="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-2">
+                No relay is set up for this company yet. Enter the address of its own relay (its Bunny Edge Script) and save.
+                The assistant, bank statement reading, ProfitWell, live balances and subscription syncs need it.
+              </p>
+              <input id="relay-url" v-model="settings.assistant_relay_url" type="url" placeholder="https://assistant.example.com" class="w-full px-3 py-2 text-sm font-mono border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
             </div>
             <div class="pt-2 border-t border-gray-100">
               <div class="text-sm font-medium text-gray-700 mb-1">Relay access</div>
