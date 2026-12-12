@@ -1,15 +1,17 @@
 name: Deploy Assistant Relay Edge Script
 
 # Each company has its own relay: a Bunny Edge Script with its own secrets (API keys, token fingerprints, allowed
-# origins; see the header of edge-scripts/assistant-relay.ts). This workflow publishes the same file to each one.
-# A deploy key (Bunny dashboard > Edge Scripting > the script > Deployments) ties a deploy to its script, not to a
-# repository, so the script's linked GitHub repo doesn't matter.
+# origins; see the header of edge-scripts/assistant-relay.ts). This workflow publishes the same file to each one,
+# one job per relay, so one failing doesn't stop the others.
 #
-# Relays:
-#   first   script 101199, deploy key in the Actions secret BUNNY_ASSISTANT_DEPLOY_KEY
-#   second  script ID in the Actions variable BUNNY_ASSISTANT_2_SCRIPT_ID, deploy key in the Actions secret
-#           BUNNY_ASSISTANT_DEPLOY_KEY_2. Skipped while the variable is not set.
-# To add another company, add an entry to the matrix below with its own variable and secret names.
+# The relays are listed in the repository settings (Settings > Secrets and variables > Actions), not here:
+#   variable BUNNY_RELAY_SCRIPT_IDS   JSON list of the Bunny script IDs, e.g. [101199, 123456]
+#   secret   BUNNY_RELAY_DEPLOY_KEYS  JSON object from script ID to its deploy key, e.g.
+#                                     {"101199": "first key", "123456": "second key"}
+# JSON keeps a key whole whatever characters it holds (commas included), and matching by ID means a key can't be
+# paired with the wrong script. A deploy key (Bunny dashboard > Edge Scripting > the script > Deployments) ties a
+# deploy to its script, not to a repository, so the script's linked GitHub repo doesn't matter.
+# To add a company: add its script ID to the variable and its deploy key to the secret, then run this workflow.
 
 on:
   push:
@@ -24,45 +26,43 @@ permissions:
 
 jobs:
   update-script:
-    name: Deploy the ${{ matrix.relay }} relay
+    name: Deploy relay ${{ matrix.script_id }}
+    if: vars.BUNNY_RELAY_SCRIPT_IDS != ''
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - relay: first
-            script_id: '101199'
-            deploy_key_secret: BUNNY_ASSISTANT_DEPLOY_KEY
-          - relay: second
-            script_id: ${{ vars.BUNNY_ASSISTANT_2_SCRIPT_ID }}
-            deploy_key_secret: BUNNY_ASSISTANT_DEPLOY_KEY_2
+        script_id: ${{ fromJSON(vars.BUNNY_RELAY_SCRIPT_IDS) }}
 
     steps:
-      - name: Check the script ID and deploy key are set
-        id: check
+      - name: Find this script's deploy key
+        id: key
         env:
           SCRIPT_ID: ${{ matrix.script_id }}
-          DEPLOY_KEY: ${{ secrets[matrix.deploy_key_secret] }}
-          KEY_NAME: ${{ matrix.deploy_key_secret }}
+          KEYS: ${{ secrets.BUNNY_RELAY_DEPLOY_KEYS }}
         run: |
-          if [ -z "$SCRIPT_ID" ]; then
-            echo "::notice::The ${{ matrix.relay }} relay has no script ID yet; skipped."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ -z "$DEPLOY_KEY" ]; then
-            echo "::error::Add the script's Bunny deploy key as the repository secret $KEY_NAME"
+          if [ -z "$KEYS" ]; then
+            echo "::error::Add the repository secret BUNNY_RELAY_DEPLOY_KEYS: a JSON object from script ID to deploy key"
             exit 1
           fi
-          echo "ready=true" >> "$GITHUB_OUTPUT"
+          if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$KEYS"; then
+            echo "::error::BUNNY_RELAY_DEPLOY_KEYS is not a JSON object like {\"101199\": \"deploy key\"}"
+            exit 1
+          fi
+          # GitHub hides the whole secret in the logs, not a value taken out of it: hide each key on its own
+          jq -r '.[] | strings' <<<"$KEYS" | while IFS= read -r k; do [ -n "$k" ] && echo "::add-mask::$k"; done
+          KEY=$(jq -r --arg id "$SCRIPT_ID" '.[$id] // empty | strings' <<<"$KEYS")
+          if [ -z "$KEY" ]; then
+            echo "::error::BUNNY_RELAY_DEPLOY_KEYS has no deploy key for script $SCRIPT_ID"
+            exit 1
+          fi
+          echo "deploy_key=$KEY" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
-        if: steps.check.outputs.ready == 'true'
 
       - name: Publish the script to Bunny
-        if: steps.check.outputs.ready == 'true'
         uses: "BunnyWay/actions/deploy-script@main"
         with:
           script_id: ${{ matrix.script_id }}
-          deploy_key: ${{ secrets[matrix.deploy_key_secret] }}
+          deploy_key: ${{ steps.key.outputs.deploy_key }}
           file: "edge-scripts/assistant-relay.ts"
