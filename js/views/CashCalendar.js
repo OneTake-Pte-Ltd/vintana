@@ -16,6 +16,9 @@ import { useSort } from '../sort.js';
 import ExpenseModal from '../../components/ExpenseModal.js';
 import PayableModal from '../../components/PayableModal.js';
 import { loadPayables, runwayPayables } from '../payables.js';
+import { cashPosition, cashSourceText } from '../bank.js';
+import { loadLiveBalances } from '../liveBalances.js';
+import { confidential } from '../confidential.js';
 
 // Cash Calendar: what leaves the bank (expenses, payroll) and what comes in (settlements from Paddle, Hotmart and
 // Airwallex, subscriptions.js) over the next days, in date order. Unpaid payables are paid on their due date (late ones
@@ -62,12 +65,13 @@ export default {
     const payoutsSynced = ref(true);
     const payables = ref([]); // unpaid payables
     const editingPayable = ref(null);
+    const cash = ref(null); // today's cash position (bank.js), null when there is no balance yet
 
     const load = async () => {
       if (!scenarioId.value) return;
       if (!items.value.length) loading.value = true;
       try {
-        const [rows, vals, emp, lookups, pay, bills] = await Promise.all([
+        const [rows, vals, emp, lookups, pay, bills, position] = await Promise.all([
           query(`
             SELECT ei.*, ec.name AS category_name,
               (SELECT MAX(bt.date) FROM bank_transactions bt WHERE bt.expense_item_id = ei.id AND bt.kind = 'expense') AS last_charge_date
@@ -82,7 +86,10 @@ export default {
             return { payouts: [], byMonth: {}, synced: true };
           }),
           loadPayables({ unpaid: true }),
+          // As on the Dashboard: live balances are refreshed first when the cached ones are more than a day old
+          loadLiveBalances(settings.value).catch(() => null).then(() => cashPosition()).catch(() => null),
         ]);
+        cash.value = position;
         payables.value = bills;
         const todayIso = localToday();
         payouts.value = pay.payouts.filter(p => p.date >= todayIso).map(payoutLine);
@@ -199,6 +206,11 @@ export default {
     const total = computed(() => outgoing.value.reduce((s, c) => s + c.amount, 0));
     const totalIn = computed(() => payoutLines.value.reduce((s, c) => s + c.amount, 0));
     const net = computed(() => totalIn.value - total.value);
+    // The balance today, and what is left once the window's lines (as the toggles show them) are paid
+    const currentBalance = computed(() => (cash.value ? cash.value.total : null));
+    const endingBalance = computed(() => (currentBalance.value === null ? null : currentBalance.value + net.value));
+    const endDate = computed(() => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + days.value); return d; });
+    const cashSource = computed(() => cashSourceText(cash.value));
     const payrollTotal = computed(() => payrollCharges.value.reduce((s, c) => s + c.amount, 0));
     const nextCharge = computed(() => [...outgoing.value].sort((a, b) => a.date - b.date)[0] || null);
     const nextPayout = computed(() => payoutLines.value[0] || null);
@@ -277,6 +289,7 @@ export default {
     ];
 
     return {
+      currentBalance, endingBalance, endDate, cashSource, confidential,
       chartRef, chartTotal, CHART_MONTHS, WINDOWS, win, days, windowLabel, periodLabel, includePayroll, includePayouts, payoutsSynced, loading, charges, groups, total, totalIn, net,
       payrollTotal, nextCharge, nextPayout, undated, isIn, payoutTitle, shortDay, detail, detailTotals, money,
       columns, sort, salesSort, salesShown, detailTitle, modalItemId, categories, subcategories, catOptions, subOptionsFor, subName,
@@ -357,6 +370,13 @@ export default {
               </tr>
             </thead>
             <tbody>
+              <tr v-if="currentBalance !== null" class="border-b border-gray-200 bg-gray-50">
+                <td colspan="5" class="px-4 py-3">
+                  <span class="font-semibold text-gray-900">Current balance</span>
+                  <span v-if="cashSource" class="ml-2 text-xs text-gray-400">{{ cashSource }}</span>
+                </td>
+                <td class="px-4 py-3 text-right font-bold tabular-nums text-gray-900 whitespace-nowrap">{{ formatCents(currentBalance) }}</td>
+              </tr>
               <template v-for="g in groups" :key="g.month || 'all'">
                 <tr v-if="g.month" class="bg-gray-50/60 border-b border-gray-100">
                   <td colspan="5" class="px-4 py-2 text-xs font-semibold text-gray-700 uppercase tracking-wide">{{ monthLabelFull(g.month) }}</td>
@@ -407,18 +427,22 @@ export default {
                 <td colspan="6" class="px-4 py-8 text-center text-gray-400">Nothing in the {{ periodLabel }}</td>
               </tr>
             </tbody>
-            <tfoot v-if="charges.length">
-              <tr v-if="totalIn" class="border-t border-gray-200 text-gray-500">
+            <tfoot v-if="charges.length || endingBalance !== null">
+              <tr v-if="charges.length && totalIn" class="border-t border-gray-200 text-gray-500">
                 <td colspan="5" class="px-4 pt-3">Money in</td>
                 <td class="px-4 pt-3 text-right text-emerald-700 tabular-nums">+{{ formatCents(totalIn) }}</td>
               </tr>
-              <tr :class="totalIn ? 'text-gray-500' : 'border-t border-gray-200 text-gray-500'">
+              <tr v-if="charges.length" :class="totalIn ? 'text-gray-500' : 'border-t border-gray-200 text-gray-500'">
                 <td colspan="5" class="px-4 pt-1">Money out</td>
                 <td class="px-4 pt-1 text-right tabular-nums">{{ formatCents(total) }}</td>
               </tr>
-              <tr class="border-t-2 border-gray-300 bg-gray-50">
+              <tr v-if="charges.length" class="border-t-2 border-gray-300 bg-gray-50">
                 <td colspan="5" class="px-4 py-3 font-semibold text-gray-900">Net</td>
                 <td :class="['px-4 py-3 text-right font-bold tabular-nums', net >= 0 ? 'text-emerald-700' : 'text-red-700']">{{ net >= 0 ? '+' : '' }}{{ formatCents(net) }}</td>
+              </tr>
+              <tr v-if="endingBalance !== null" class="border-t border-gray-200 bg-gray-50">
+                <td colspan="5" class="px-4 py-3 font-semibold text-gray-900">Ending balance, {{ fmtDate(endDate) }}</td>
+                <td :class="['px-4 py-3 text-right font-bold tabular-nums whitespace-nowrap', !confidential && endingBalance < 0 ? 'text-red-700' : 'text-gray-900']">{{ formatCents(endingBalance) }}</td>
               </tr>
             </tfoot>
           </table>
