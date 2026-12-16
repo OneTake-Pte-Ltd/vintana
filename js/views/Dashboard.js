@@ -111,7 +111,7 @@ export default {
     // Cash: the payroll paid this month (last month's work)
     const burnRate = computed(() => totalExpenses.value + payrollPaid.value - (settlementsNow.value ?? revenueNow.value));
     const burnRateNext = computed(() => expensesNext.value + payrollPaidNext.value - (settlementsNext.value ?? revenueNext.value));
-    const burnSubtitle = computed(() => `This month · ${monthLabel(nextMonthKey.value)}: ${
+    const burnSubtitle = computed(() => `Next month, ${monthLabel(nextMonthKey.value)}: ${
       burnRateNext.value <= 0 ? 'net positive' : formatCents(burnRateNext.value)}`);
     // How long today's cash, plus the expected settlements, covers the upcoming charges (days), else cash / monthly burn
     const runwayInfo = ref({ unit: 'none' });
@@ -373,7 +373,7 @@ export default {
       <kpi-card title="MRR" :value="mrr" :delta="mrrDelta" subtitle="Monthly recurring revenue" />
       <kpi-card title="ARR" :value="arr" :delta="arrDelta" subtitle="Annual recurring revenue" />
       <kpi-card title="Cash balance" :value="cashBalance !== null ? cashBalance : 'No data'" :format="cashBalance !== null ? 'currency' : 'text'" :subtitle="cashSource" />
-      <kpi-card title="Burn rate" :value="burnRate <= 0 ? 'Net positive' : burnRate" :format="burnRate <= 0 ? 'text' : 'currency'" :subtitle="burnSubtitle" />
+      <kpi-card title="Burn rate this month" :value="burnRate <= 0 ? 'Net positive' : burnRate" :format="burnRate <= 0 ? 'text' : 'currency'" :subtitle="burnSubtitle" />
     </div>
     <!-- Row 2: Charts -->
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
