@@ -111,8 +111,10 @@ export default {
     // Cash: the payroll paid this month (last month's work)
     const burnRate = computed(() => totalExpenses.value + payrollPaid.value - (settlementsNow.value ?? revenueNow.value));
     const burnRateNext = computed(() => expensesNext.value + payrollPaidNext.value - (settlementsNext.value ?? revenueNext.value));
+    // A negative burn is money left over: the card says so and shows the surplus
+    const burnTitle = computed(() => burnRate.value < 0 ? 'Positive cash flow this month' : 'Burn rate this month');
     const burnSubtitle = computed(() => `Next month, ${monthLabel(nextMonthKey.value)}: ${
-      burnRateNext.value <= 0 ? 'net positive' : formatCents(burnRateNext.value)}`);
+      burnRateNext.value < 0 ? 'positive cash flow of ' + formatCents(-burnRateNext.value) : formatCents(burnRateNext.value)}`);
     // How long today's cash, plus the expected settlements, covers the upcoming charges (days), else cash / monthly burn
     const runwayInfo = ref({ unit: 'none' });
     const runwayText = computed(() => formatRunway(runwayInfo.value));
@@ -357,7 +359,7 @@ export default {
     }
 
     return {
-      loading, mrr, mrrDelta, arr, arrDelta, cashBalance, cashSource, burnRate, burnSubtitle, runwayInfo, runwayText, runwayBar, runwayWhen, RUNWAY_DAYS,
+      loading, mrr, mrrDelta, arr, arrDelta, cashBalance, cashSource, burnRate, burnTitle, burnSubtitle, runwayInfo, runwayText, runwayBar, runwayWhen, RUNWAY_DAYS,
       mrrSeries, hasMrr, expensesByCat, marginNow, monthLabel, renewals, payrollDue, payoutsDue, payablesDue, payablesTotal, editingPayable, movements, movementSort, movementsShown, renewalsTotal, payrollTotal, payoutsTotal, grandTotal, payrollLabel, settlementsNow,
       categories, subcategories, editingExpenseId, editingEmployee, departments, scenarioIsBase, scenarioId, openCharge, loadData, loadLookups,
       mrrCanvasRef, expenseCanvasRef, marginCanvasRef, runwayCanvasRef, runwayHistory, HISTORY_DAYS, formatCents, formatRenewalDate, RENEWAL_DAYS,
@@ -373,7 +375,7 @@ export default {
       <kpi-card title="MRR" :value="mrr" :delta="mrrDelta" subtitle="Monthly recurring revenue" />
       <kpi-card title="ARR" :value="arr" :delta="arrDelta" subtitle="Annual recurring revenue" />
       <kpi-card title="Cash balance" :value="cashBalance !== null ? cashBalance : 'No data'" :format="cashBalance !== null ? 'currency' : 'text'" :subtitle="cashSource" />
-      <kpi-card title="Burn rate this month" :value="burnRate <= 0 ? 'Net positive' : burnRate" :format="burnRate <= 0 ? 'text' : 'currency'" :subtitle="burnSubtitle" />
+      <kpi-card :title="burnTitle" :value="Math.abs(burnRate)" :subtitle="burnSubtitle" />
     </div>
     <!-- Row 2: Charts -->
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
