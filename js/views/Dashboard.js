@@ -1,11 +1,11 @@
 import { query } from '../db.js';
-import { cashPosition, cashSourceText } from '../bank.js';
+import { cashPosition, cashSourceText, monthEnd } from '../bank.js';
 import { loadLiveBalances } from '../liveBalances.js';
 import { loadMrrSeries, mrrChartDatasets, mrrRevenueLine } from '../profitwell.js';
 import { loadScenarioEmployees, employeeCost, isEmployedIn, isPaidIn, payrollCategory } from '../payroll.js';
 import {
   formatCents, formatPct, formatDelta, monthLabel,
-  currentMonth, prevMonth, ordinalDay,
+  currentMonth, prevMonth, nextMonth, ordinalDay,
 } from '../utils.js';
 import {
   loadExpenseValues, computeUpcomingCharges, computePayrollCharges, horizonMonth,
@@ -48,6 +48,9 @@ export default {
     const cashBalance = ref(null);
     const cashSource = ref(''); // where the cash figure comes from (live balances, statements)
     const totalExpenses = ref(0), totalPayroll = ref(0), payrollPaid = ref(0);
+    // Next month, for its burn rate: expenses, payroll paid then, and money in (settlements, else MRR)
+    const nextMonthKey = ref(nextMonth(currentMonth()));
+    const expensesNext = ref(0), payrollPaidNext = ref(0), revenueNext = ref(0), settlementsNext = ref(null);
     const mrrSeries = ref(null), expensesByCat = ref([]);
     const renewals = ref([]), payrollDue = ref([]), payoutsDue = ref([]), payablesDue = ref([]);
     const settlementsNow = ref(null); // this month's expected settlements (cents), null when the platforms aren't synced
@@ -107,6 +110,9 @@ export default {
     // Money in this month: the expected settlements from the subscription platforms once synced, else MRR
     // Cash: the payroll paid this month (last month's work)
     const burnRate = computed(() => totalExpenses.value + payrollPaid.value - (settlementsNow.value ?? revenueNow.value));
+    const burnRateNext = computed(() => expensesNext.value + payrollPaidNext.value - (settlementsNext.value ?? revenueNext.value));
+    const burnSubtitle = computed(() => `This month · ${monthLabel(nextMonthKey.value)}: ${
+      burnRateNext.value <= 0 ? 'net positive' : formatCents(burnRateNext.value)}`);
     // How long today's cash, plus the expected settlements, covers the upcoming charges (days), else cash / monthly burn
     const runwayInfo = ref({ unit: 'none' });
     const runwayText = computed(() => formatRunway(runwayInfo.value));
@@ -152,18 +158,18 @@ export default {
       // On a fresh page load the scenario arrives a moment later, and loads the page then
       if (!scenarioId.value) return;
       loading.value = true;
-      const sid = scenarioId.value, month = currentMonth(), prev = prevMonth(month);
+      const sid = scenarioId.value, month = currentMonth(), prev = prevMonth(month), next = nextMonth(month);
       const range = dateRange.value;
       try {
         const start = range?.start || month, end = range?.end || month;
-        const [series, cash, expenses, scenarioEmp, mrrAround, expCat, cogsMonths, renewItems, renewValues, expMonths, subCash, bills] =
+        const [series, cash, expenses, scenarioEmp, mrrAround, expCat, cogsMonths, renewItems, renewValues, expMonths, subCash, bills, expensesNextRows] =
           await Promise.all([
             loadMrrSeries(sid, start, end),
             // Live balances are refreshed first when the cached ones are more than a day old
             loadLiveBalances(settings.value).catch(() => null).then(() => cashPosition()).catch(() => null),
             query(`SELECT COALESCE(SUM(amount), 0) AS v FROM expense_values WHERE scenario_id = ? AND month = ?`, [sid, month]),
             loadScenarioEmployees(sid),
-            loadMrrSeries(sid, prev, month),
+            loadMrrSeries(sid, prev, next),
             query(`SELECT ec.name AS category, COALESCE(SUM(ev.amount), 0) AS total FROM expense_values ev JOIN expense_items ei ON ev.expense_item_id = ei.id JOIN expense_categories ec ON ei.category_id = ec.id WHERE ev.scenario_id = ? AND ev.month = ? GROUP BY ec.name ORDER BY total DESC`, [sid, month]),
             query(`SELECT ev.month, COALESCE(SUM(ev.amount), 0) AS total FROM expense_values ev
                    JOIN expense_items ei ON ei.id = ev.expense_item_id JOIN expense_categories ec ON ec.id = ei.category_id
@@ -173,9 +179,10 @@ export default {
             loadExpenseValues(sid, month, horizonMonth(RUNWAY_DAYS)),
             query(`SELECT month, COALESCE(SUM(amount), 0) AS total FROM expense_values
                    WHERE scenario_id = ? AND month >= ? AND month <= ? GROUP BY month`, [sid, start, end]),
-            // Settlements: the rest of this month (for the burn) and the next RUNWAY_DAYS days (runway, table)
-            loadSubscriptionCash(sid, [addDays(localToday(), RUNWAY_DAYS), `${month}-31`].sort()[1], settings.value).catch(() => null),
+            // Settlements: to the end of next month (both burn rates) and the next RUNWAY_DAYS days (runway, table)
+            loadSubscriptionCash(sid, [addDays(localToday(), RUNWAY_DAYS), monthEnd(next)].sort()[1], settings.value).catch(() => null),
             loadPayables({ unpaid: true }),
+            query(`SELECT COALESCE(SUM(amount), 0) AS v FROM expense_values WHERE scenario_id = ? AND month = ?`, [sid, next]),
           ]);
         if (run !== loadSeq) return;
 
@@ -184,12 +191,16 @@ export default {
         cashBalance.value = cash ? cash.total : null;
         cashSource.value = cashSourceText(cash);
         totalExpenses.value = expenses[0]?.v || 0;
+        nextMonthKey.value = next;
+        revenueNext.value = mrrAround.totals[next] || 0;
+        expensesNext.value = expensesNextRows[0]?.v || 0;
         // The scenario's people (base employees with its changes, plus its own hires), as on the Payroll page
         const people = scenarioEmp.employees;
         setPeople(scenarioEmp);
         const payrollIn = m => people.filter(e => isEmployedIn(e, m)).reduce((s, e) => s + employeeCost(e), 0);
         totalPayroll.value = payrollIn(month);
         payrollPaid.value = people.filter(e => isPaidIn(e, month)).reduce((s, e) => s + employeeCost(e), 0);
+        payrollPaidNext.value = people.filter(e => isPaidIn(e, next)).reduce((s, e) => s + employeeCost(e), 0);
 
         mrrSeries.value = series;
         const expMap = Object.fromEntries(expMonths.map(r => [r.month, r.total]));
@@ -205,6 +216,7 @@ export default {
         const todayIso = localToday();
         const upcomingPayouts = (subCash?.payouts || []).filter(p => p.date >= todayIso && p.date <= addDays(todayIso, RUNWAY_DAYS) && p.net).map(payoutLine);
         settlementsNow.value = subCash?.synced ? (subCash.byMonth[month]?.total || 0) : null;
+        settlementsNext.value = subCash?.synced ? (subCash.byMonth[next]?.total || 0) : null;
         renewals.value = computeUpcomingCharges(renewItems, renewValues, RENEWAL_DAYS);
         payrollDue.value = computePayrollCharges(people, RENEWAL_DAYS, settings.value?.payroll_pay_day, settings.value?.dept_mapping);
         const weekEnd = new Date(); weekEnd.setHours(0, 0, 0, 0); weekEnd.setDate(weekEnd.getDate() + RENEWAL_DAYS);
@@ -345,7 +357,7 @@ export default {
     }
 
     return {
-      loading, mrr, mrrDelta, arr, arrDelta, cashBalance, cashSource, burnRate, runwayInfo, runwayText, runwayBar, runwayWhen, RUNWAY_DAYS,
+      loading, mrr, mrrDelta, arr, arrDelta, cashBalance, cashSource, burnRate, burnSubtitle, runwayInfo, runwayText, runwayBar, runwayWhen, RUNWAY_DAYS,
       mrrSeries, hasMrr, expensesByCat, marginNow, monthLabel, renewals, payrollDue, payoutsDue, payablesDue, payablesTotal, editingPayable, movements, movementSort, movementsShown, renewalsTotal, payrollTotal, payoutsTotal, grandTotal, payrollLabel, settlementsNow,
       categories, subcategories, editingExpenseId, editingEmployee, departments, scenarioIsBase, scenarioId, openCharge, loadData, loadLookups,
       mrrCanvasRef, expenseCanvasRef, marginCanvasRef, runwayCanvasRef, runwayHistory, HISTORY_DAYS, formatCents, formatRenewalDate, RENEWAL_DAYS,
@@ -361,7 +373,7 @@ export default {
       <kpi-card title="MRR" :value="mrr" :delta="mrrDelta" subtitle="Monthly recurring revenue" />
       <kpi-card title="ARR" :value="arr" :delta="arrDelta" subtitle="Annual recurring revenue" />
       <kpi-card title="Cash balance" :value="cashBalance !== null ? cashBalance : 'No data'" :format="cashBalance !== null ? 'currency' : 'text'" :subtitle="cashSource" />
-      <kpi-card title="Monthly burn rate" :value="burnRate <= 0 ? 'Net positive' : burnRate" :format="burnRate <= 0 ? 'text' : 'currency'" />
+      <kpi-card title="Burn rate" :value="burnRate <= 0 ? 'Net positive' : burnRate" :format="burnRate <= 0 ? 'text' : 'currency'" :subtitle="burnSubtitle" />
     </div>
     <!-- Row 2: Charts -->
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">

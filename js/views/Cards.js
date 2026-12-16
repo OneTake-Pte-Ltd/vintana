@@ -396,7 +396,7 @@ export default {
                 <sort-th :sort="sort" col="category" class="px-4 py-2.5">Category</sort-th>
                 <sort-th :sort="sort" col="amount" align="right" amount class="px-4 py-2.5">Monthly</sort-th>
                 <sort-th :sort="sort" col="recurrence" class="px-4 py-2.5">Recurrence</sort-th>
-                <th v-if="!s.readonly" class="px-4 py-2.5 text-right">Card</th>
+                <th v-if="!s.readonly" class="px-4 py-2.5">Card</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-100">
@@ -421,12 +421,7 @@ export default {
                 <td class="px-4 py-2.5 text-right tabular-nums text-gray-900">{{ formatCents(row.cur_amount) }}</td>
                 <td class="px-4 py-2.5 text-gray-500">{{ recurrenceLabel(row.recurrence) }}</td>
                 <td v-if="!s.readonly" class="px-4 py-2.5 cursor-default" @click.stop>
-                  <div class="flex items-center justify-end gap-2">
-                    <button v-if="view === 'unassigned' && suggestionFor(row)" @click="move([row.id], suggestionFor(row).id)"
-                      class="px-2.5 py-1 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 whitespace-nowrap"
-                      :title="'Linked to ' + shortCategory(row.category_name)">→ {{ suggestionFor(row).name }}</button>
-                    <button v-else-if="replacement" @click="move([row.id], replacement.id)"
-                      class="px-2.5 py-1 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 whitespace-nowrap">→ {{ replacement.name }}</button>
+                  <div class="flex items-center gap-2">
                     <button v-if="view === 'excluded'" @click="move([row.id], 'include')"
                       class="px-2.5 py-1 text-xs font-medium rounded-lg border border-gray-200 hover:bg-gray-50 whitespace-nowrap">Paid by card after all</button>
                     <select v-else @change="onRowMove(row, $event)" :aria-label="'Move ' + row.name + ' to'"
@@ -436,6 +431,11 @@ export default {
                       <option v-if="row.card_id" value="none">No card</option>
                       <option value="exclude">Not paid by card</option>
                     </select>
+                    <button v-if="view === 'unassigned' && suggestionFor(row)" @click="move([row.id], suggestionFor(row).id)"
+                      class="px-2.5 py-1 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 whitespace-nowrap"
+                      :title="'Linked to ' + shortCategory(row.category_name)">→ {{ suggestionFor(row).name }}</button>
+                    <button v-else-if="replacement" @click="move([row.id], replacement.id)"
+                      class="px-2.5 py-1 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 whitespace-nowrap">→ {{ replacement.name }}</button>
                   </div>
                 </td>
               </tr>
