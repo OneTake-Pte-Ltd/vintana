@@ -12,7 +12,7 @@ import { relayBase, NO_RELAY, NO_RELAY_MESSAGE } from './relay.js';
 import { currentMonth, nextMonth, addMonths, getReportingCurrency } from './utils.js';
 import {
   PLATFORMS, PLATFORM_LABELS, CYCLES, DEFAULT_CHURN, payoutSettings, chargesNeededFrom, projectCharges, groupSettlements,
-  settle, addDays, localToday, dayToDate, settlementDay,
+  settle, addDays, localToday, dayToDate, settlementDay, intervalLabel, intervalMonths,
 } from './payouts.js';
 
 const MAX_PAGES = 100;
@@ -284,7 +284,7 @@ export async function saveChurnRate(scenarioId, platform, cycle, ratePct) {
 // Settlements arriving from the first open day (see firstOpenDay) to `until` (YYYY-MM-DD), for a scenario:
 // charges already made, then renewals of active subscriptions from today, weighted by churn. Amounts in reporting
 // cents. Returns { synced, payouts: [{ platform, currency, date (YYYY-MM-DD, arrival), month, nominal, from, to,
-// gross, grossReporting, fees, net, count, actual }], byMonth: { month: { total, paddle, hotmart, airwallex } },
+// gross, grossReporting, fees, net, count, actual, renewals }], byMonth: { month: { total, paddle, hotmart, airwallex } },
 // firstDay, fxErrors }
 export async function loadSubscriptionCash(scenarioId, until, settingsArg = null) {
   const settings = settingsArg || await getSettings();
@@ -377,9 +377,12 @@ export async function loadUpcomingPayouts(scenarioId, days, settings = null) {
 
 // The sales behind a settlement line (payoutLine), to check them against the platform's own statement: each charge
 // already made, with its id on the platform, what the customer paid (excl. VAT, in their currency), the fee and what
-// the platform pays for it, in the settlement's currency; plus the part of the line that is renewals to come.
+// the platform pays for it, in the settlement's currency; plus the renewals to come that the line counts (`renewals`).
+// A renewal's sale_amount is the full charge; its gross, fee and net are after churn (times `chance`, 0 to 1) and not
+// rounded, so their total is the line's.
 // Paddle: its own figures for completed sales (`exact`), else an estimate. Amounts in cents.
-// { rows: [{ id, date, sale_currency, sale_amount, gross, fee, net, exact }], currency, rate, pct, fixed, projected, kept }
+// { rows: [{ id, date, sale_currency, sale_amount, gross, fee, net, exact }], renewals: [{ key, id, date, overdue_since,
+// plan, cycle, cycle_months, sale_currency, sale_amount, chance, gross, fee, net }], currency, rate, pct, fixed, estimated }
 export async function settlementDetail(line, settingsArg = null) {
   const settings = settingsArg || await getSettings();
   const cfgs = payoutSettings(settings?.payout_settings);
@@ -398,8 +401,14 @@ export async function settlementDetail(line, settingsArg = null) {
     return { id: c.id, date: c.date, sale_currency: c.sale_currency || c.currency, sale_amount: c.sale_amount ?? c.amount,
       gross, fee, net: gross - fee, exact: !!c.exact };
   });
-  const actual = rows.reduce((s, r) => s + r.gross, 0);
-  return { rows, currency: line.currency, rate, pct: cfg.pct, fixed: cfg.fixed, projected: Math.max(0, (line.gross || 0) - actual),
+  const renewals = (line.renewals || []).map(c => {
+    const gross = c.amount * c.weight * rate;
+    const fee = c.fee != null ? c.fee * c.weight * rate : gross * cfg.pct / 100 + c.weight * cfg.fixed * 100 * eur;
+    return { key: `${c.id}|${c.date}`, id: c.id, date: c.date, overdue_since: c.overdue_since, plan: c.plan,
+      cycle: intervalLabel(c.interval), cycle_months: intervalMonths(c.interval),
+      sale_currency: c.sale_currency || c.currency, sale_amount: c.sale_amount ?? c.amount, chance: c.weight, gross, fee, net: gross - fee };
+  }).sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
+  return { rows, renewals, currency: line.currency, rate, pct: cfg.pct, fixed: cfg.fixed,
     estimated: rows.filter(r => !r.exact).length };
 }
 
@@ -411,5 +420,6 @@ export function payoutLine(p) {
     name: `${label} settlement (${p.currency})`, company: label, category_name: 'Revenue',
     date: dayToDate(p.date), month: p.month, amount: p.net, gross: p.grossReporting, fees: p.fees,
     from: p.from, to: p.to, nominal: p.nominal, currency: p.currency, projectedShare: p.gross ? 1 - p.actual / p.gross : 1,
+    renewals: p.renewals,
   };
 }
