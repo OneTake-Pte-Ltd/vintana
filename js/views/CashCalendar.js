@@ -1,4 +1,6 @@
 import { query } from '../db.js';
+import { confidential, formatCount, MASK } from '../confidential.js';
+import { persistentRef } from '../miniCharts.js';
 import { formatCents, monthLabel, monthLabelFull, currentMonth, addMonths } from '../utils.js';
 import { loadScenarioEmployees } from '../payroll.js';
 import {
@@ -210,10 +212,11 @@ export default {
     });
 
     // --- Opening and editing ---
-    // A settlement: the sales behind it, to check against the platform's statement
+    // A settlement: the sales behind it, to check against the platform's statement, and the renewals it counts on
     const detail = ref(null); // { line, loading, rows, ... }
     const openSettlement = async c => {
       detail.value = { line: c, loading: true };
+      renewalSearch.value = '';
       try {
         detail.value = { line: c, loading: false, ...await settlementDetail(c, settings.value) };
       } catch (e) {
@@ -230,6 +233,34 @@ export default {
       fee: r => r.fee,
       net: r => r.net,
     }));
+    // Both tables start collapsed; the choice is then remembered
+    const salesOpen = persistentRef('vintana_settlement_sales_open', '0');
+    const renewalsOpen = persistentRef('vintana_settlement_renewals_open', '0');
+    const renewalSearch = ref('');
+    const renewalSort = useSort('calendar.renewals', { col: 'date', asc: true });
+    const renewalsShown = computed(() => {
+      const q = renewalSearch.value.trim().toLowerCase();
+      const list = (detail.value?.renewals || []).filter(r => !q || `${r.id} ${r.plan || ''}`.toLowerCase().includes(q));
+      return renewalSort.apply(list, {
+        date: r => r.overdue_since || r.date,
+        id: r => String(r.id ?? '').toLowerCase(),
+        plan: r => (r.plan || '').toLowerCase(),
+        cycle: r => r.cycle_months,
+        paid: r => r.sale_amount,
+        chance: r => r.chance,
+        fee: r => r.fee,
+        net: r => r.net,
+      });
+    });
+    const overdueCount = computed(() => (detail.value?.renewals || []).filter(r => r.overdue_since).length);
+    // Rounded as the settlement line is (gross, then fees), so the totals add up to the cent
+    const renewalTotals = rows => {
+      const gross = Math.round(rows.reduce((s, r) => s + r.gross, 0));
+      const fee = Math.round(rows.reduce((s, r) => s + r.fee, 0));
+      return { gross, fee, net: gross - fee };
+    };
+    // Churn rates have one decimal: 88.5%, 96%
+    const chanceLabel = c => (confidential.value ? MASK : `${Math.round(c * 1000) / 10}%`);
     const detailTitle = computed(() => (detail.value ? `${detail.value.line.name}, ${fmtDate(detail.value.line.date)}` : ''));
     const detailTotals = computed(() => {
       const rows = detail.value?.rows || [];
@@ -279,7 +310,7 @@ export default {
     return {
       chartRef, chartTotal, CHART_MONTHS, WINDOWS, win, days, windowLabel, periodLabel, includePayroll, includePayouts, payoutsSynced, loading, charges, groups, total, totalIn, net,
       payrollTotal, nextCharge, nextPayout, undated, isIn, payoutTitle, shortDay, detail, detailTotals, money,
-      columns, sort, salesSort, salesShown, detailTitle, modalItemId, categories, subcategories, catOptions, subOptionsFor, subName,
+      columns, sort, salesSort, salesShown, salesOpen, renewalsOpen, renewalSearch, renewalSort, renewalsShown, renewalTotals, overdueCount, chanceLabel, formatCount, detailTitle, modalItemId, categories, subcategories, catOptions, subOptionsFor, subName,
       open, saveField, load, editingPayable, RECURRENCE_OPTIONS, formatCents, monthLabelFull, fmtDate, daysAway, kindLabel, recurrenceLabel,
     };
   },
@@ -433,43 +464,104 @@ export default {
         </div>
       </template>
 
-      <!-- The sales behind a settlement -->
-      <app-modal v-if="detail" :title="detailTitle" size="2xl" @close="detail = null">
-          <p class="text-sm text-gray-500 -mt-3 mb-4">Sales charged {{ shortDay(detail.line.from) }} to {{ shortDay(detail.line.to) }}, as downloaded from {{ detail.line.company }}. Search an id in {{ detail.line.company }} to compare a sale with its statement.</p>
+      <!-- The sales and expected renewals behind a settlement -->
+      <app-modal v-if="detail" :title="detailTitle" size="max-w-6xl" @close="detail = null">
+          <p class="text-sm text-gray-500 -mt-3 mb-4">This settlement pays the sales charged {{ shortDay(detail.line.from) }} to {{ shortDay(detail.line.to) }}, as downloaded from {{ detail.line.company }}. Search an id in {{ detail.line.company }} to compare a sale with its statement.</p>
           <div v-if="detail.loading" class="py-8 text-center text-gray-400">Loading...</div>
           <template v-else>
-            <div class="overflow-x-auto border border-gray-200 rounded-lg">
-              <table class="w-full text-sm">
-                <thead>
-                  <tr class="bg-gray-50 text-left text-xs text-gray-500 uppercase">
-                    <sort-th :sort="salesSort" col="date" class="px-3 py-2 font-medium">Date</sort-th>
-                    <sort-th :sort="salesSort" col="id" class="px-3 py-2 font-medium">{{ detail.line.company }} id</sort-th>
-                    <sort-th :sort="salesSort" col="paid" align="right" amount class="px-3 py-2 font-medium">Customer paid <span class="normal-case font-normal">(excl. VAT)</span></sort-th>
-                    <sort-th :sort="salesSort" col="fee" align="right" amount class="px-3 py-2 font-medium">Fee</sort-th>
-                    <sort-th :sort="salesSort" col="net" align="right" amount class="px-3 py-2 font-medium">You receive</sort-th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-gray-100">
-                  <tr v-for="r in salesShown" :key="r.id">
-                    <td class="px-3 py-1.5 whitespace-nowrap text-gray-700">{{ shortDay(r.date) }}</td>
-                    <td class="px-3 py-1.5 font-mono text-xs text-gray-600 select-all">{{ r.id }}</td>
-                    <td class="px-3 py-1.5 text-right tabular-nums">{{ money(r.sale_amount, r.sale_currency) }}</td>
-                    <td class="px-3 py-1.5 text-right tabular-nums text-gray-500">{{ formatCents(r.fee) }}</td>
-                    <td class="px-3 py-1.5 text-right tabular-nums">
-                      {{ formatCents(r.net) }}<span v-if="!r.exact && detail.line.platform === 'paddle'" class="ml-1 text-[11px] text-amber-700" title="Not completed in Paddle yet: estimated">est.</span>
-                    </td>
-                  </tr>
-                  <tr v-if="!detail.rows.length"><td colspan="5" class="px-3 py-6 text-center text-gray-400">No sale downloaded for these dates.</td></tr>
-                </tbody>
-                <tfoot v-if="detail.rows.length">
-                  <tr class="border-t border-gray-200 font-semibold">
-                    <td class="px-3 py-2" colspan="3">{{ detail.rows.length }} sale{{ detail.rows.length !== 1 ? 's' : '' }}</td>
-                    <td class="px-3 py-2 text-right tabular-nums">{{ formatCents(detailTotals.fee) }}</td>
-                    <td class="px-3 py-2 text-right tabular-nums">{{ formatCents(detailTotals.net) }}</td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
+            <section class="border border-gray-200 rounded-lg">
+              <button type="button" @click="salesOpen = salesOpen === '1' ? '0' : '1'" :aria-expanded="salesOpen === '1'" aria-controls="settlement-sales"
+                class="w-full flex items-center gap-3 px-3 py-2.5 text-left text-sm rounded-lg hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500">
+                <span class="flex-1 min-w-0 font-semibold text-gray-900">Sales already charged <span class="font-normal text-gray-500">({{ formatCount(detail.rows.length) }})</span></span>
+                <span class="text-gray-700 tabular-nums whitespace-nowrap">{{ formatCents(detailTotals.net) }}</span>
+                <svg :class="['w-4 h-4 flex-shrink-0 text-gray-400 transition-transform', salesOpen === '1' ? 'rotate-180' : '']" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div v-if="salesOpen === '1'" id="settlement-sales" class="overflow-x-auto border-t border-gray-200">
+                <table class="w-full text-sm">
+                  <thead>
+                    <tr class="bg-gray-50 text-left text-xs text-gray-500 uppercase">
+                      <sort-th :sort="salesSort" col="date" class="px-3 py-2 font-medium">Date</sort-th>
+                      <sort-th :sort="salesSort" col="id" class="px-3 py-2 font-medium">{{ detail.line.company }} id</sort-th>
+                      <sort-th :sort="salesSort" col="paid" align="right" amount class="px-3 py-2 font-medium">Customer paid <span class="normal-case font-normal">(excl. VAT)</span></sort-th>
+                      <sort-th :sort="salesSort" col="fee" align="right" amount class="px-3 py-2 font-medium">Fee</sort-th>
+                      <sort-th :sort="salesSort" col="net" align="right" amount class="px-3 py-2 font-medium">You receive</sort-th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-gray-100">
+                    <tr v-for="r in salesShown" :key="r.id">
+                      <td class="px-3 py-1.5 whitespace-nowrap text-gray-700">{{ shortDay(r.date) }}</td>
+                      <td class="px-3 py-1.5 font-mono text-xs text-gray-600 select-all">{{ r.id }}</td>
+                      <td class="px-3 py-1.5 text-right tabular-nums">{{ money(r.sale_amount, r.sale_currency) }}</td>
+                      <td class="px-3 py-1.5 text-right tabular-nums text-gray-500">{{ formatCents(r.fee) }}</td>
+                      <td class="px-3 py-1.5 text-right tabular-nums">
+                        {{ formatCents(r.net) }}<span v-if="!r.exact && detail.line.platform === 'paddle'" class="ml-1 text-[11px] text-amber-700" title="Not completed in Paddle yet: estimated">est.</span>
+                      </td>
+                    </tr>
+                    <tr v-if="!detail.rows.length"><td colspan="5" class="px-3 py-6 text-center text-gray-400">No sale downloaded for these dates.</td></tr>
+                  </tbody>
+                  <tfoot v-if="detail.rows.length">
+                    <tr class="border-t border-gray-200 font-semibold">
+                      <td class="px-3 py-2" colspan="3">{{ formatCount(detail.rows.length) }} sale{{ detail.rows.length !== 1 ? 's' : '' }}</td>
+                      <td class="px-3 py-2 text-right tabular-nums">{{ formatCents(detailTotals.fee) }}</td>
+                      <td class="px-3 py-2 text-right tabular-nums">{{ formatCents(detailTotals.net) }}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </section>
+
+            <section v-if="detail.renewals.length" class="mt-3 border border-gray-200 rounded-lg">
+              <button type="button" @click="renewalsOpen = renewalsOpen === '1' ? '0' : '1'" :aria-expanded="renewalsOpen === '1'" aria-controls="settlement-renewals"
+                class="w-full flex items-center gap-3 px-3 py-2.5 text-left text-sm rounded-lg hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500">
+                <span class="flex-1 min-w-0 font-semibold text-gray-900">Expected renewals <span class="font-normal text-gray-500">({{ formatCount(detail.renewals.length) }})</span>
+                  <span v-if="overdueCount" class="ml-1 inline-flex px-2 py-0.5 rounded-full text-xs font-normal bg-amber-100 text-amber-800">{{ formatCount(overdueCount) }} overdue</span></span>
+                <span class="text-gray-700 tabular-nums whitespace-nowrap">{{ formatCents(renewalTotals(detail.renewals).net) }}</span>
+                <svg :class="['w-4 h-4 flex-shrink-0 text-gray-400 transition-transform', renewalsOpen === '1' ? 'rotate-180' : '']" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+              </button>
+              <div v-if="renewalsOpen === '1'" id="settlement-renewals" class="border-t border-gray-200">
+                <div class="p-3"><search-input v-model="renewalSearch" placeholder="Search an id or a plan..." aria-label="Search the expected renewals"/></div>
+                <div class="overflow-x-auto border-t border-gray-100">
+                  <table class="w-full text-sm">
+                    <thead>
+                      <tr class="bg-gray-50 text-left text-xs text-gray-500 uppercase">
+                        <sort-th :sort="renewalSort" col="date" class="sticky-col px-3 py-2 font-medium" style="background-color:#f9fafb">Expected</sort-th>
+                        <sort-th :sort="renewalSort" col="id" class="px-3 py-2 font-medium">Subscription id</sort-th>
+                        <sort-th :sort="renewalSort" col="plan" class="px-3 py-2 font-medium">Plan</sort-th>
+                        <sort-th :sort="renewalSort" col="cycle" class="px-3 py-2 font-medium">Billing cycle</sort-th>
+                        <sort-th :sort="renewalSort" col="paid" align="right" amount class="px-3 py-2 font-medium">Customer pays <span class="normal-case font-normal">(excl. VAT)</span></sort-th>
+                        <sort-th :sort="renewalSort" col="chance" align="right" class="px-3 py-2 font-medium">Chance of renewal</sort-th>
+                        <sort-th :sort="renewalSort" col="fee" align="right" amount class="px-3 py-2 font-medium">Expected fee</sort-th>
+                        <sort-th :sort="renewalSort" col="net" align="right" amount class="px-3 py-2 font-medium">You should receive</sort-th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-gray-100">
+                      <tr v-for="r in renewalsShown" :key="r.key">
+                        <td class="sticky-col px-3 py-1.5 whitespace-nowrap text-gray-700">
+                          {{ shortDay(r.date) }}
+                          <span v-if="r.overdue_since" class="block w-fit mt-0.5 px-2 py-0.5 rounded-full text-[11px] bg-amber-100 text-amber-800" :title="'Its billing date has passed but it is still active: check it in ' + detail.line.company + '. It counts as charged today.'">Overdue since {{ shortDay(r.overdue_since) }}</span>
+                        </td>
+                        <td class="px-3 py-1.5 font-mono text-xs text-gray-600 select-all">{{ r.id }}</td>
+                        <td class="px-3 py-1.5 text-gray-700 min-w-[8rem]">{{ r.plan }}</td>
+                        <td class="px-3 py-1.5 whitespace-nowrap text-gray-700">{{ r.cycle }}</td>
+                        <td class="px-3 py-1.5 text-right tabular-nums whitespace-nowrap">{{ money(r.sale_amount, r.sale_currency) }}</td>
+                        <td class="px-3 py-1.5 text-right tabular-nums text-gray-500">{{ chanceLabel(r.chance) }}</td>
+                        <td class="px-3 py-1.5 text-right tabular-nums whitespace-nowrap text-gray-500">{{ formatCents(r.fee) }}</td>
+                        <td class="px-3 py-1.5 text-right tabular-nums whitespace-nowrap">{{ formatCents(renewalTotals([r]).net) }}</td>
+                      </tr>
+                      <tr v-if="!renewalsShown.length"><td colspan="8" class="px-3 py-6 text-center text-gray-400">No renewal matches your search.</td></tr>
+                    </tbody>
+                    <tfoot v-if="renewalsShown.length">
+                      <tr class="border-t border-gray-200 font-semibold">
+                        <td class="sticky-col px-3 py-2 whitespace-nowrap">{{ formatCount(renewalsShown.length) }} renewal{{ renewalsShown.length !== 1 ? 's' : '' }}</td>
+                        <td colspan="5"></td>
+                        <td class="px-3 py-2 text-right tabular-nums whitespace-nowrap">{{ formatCents(renewalTotals(renewalsShown).fee) }}</td>
+                        <td class="px-3 py-2 text-right tabular-nums whitespace-nowrap">{{ formatCents(renewalTotals(renewalsShown).net) }}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+            </section>
             <ul class="mt-3 space-y-1 text-xs text-gray-500">
               <template v-if="detail.line.platform === 'paddle'">
                 <li v-if="detail.estimated < detail.rows.length">Fee and amount received: {{ detail.line.company }}'s own figures for each completed sale, in {{ detail.currency }}.</li>
@@ -479,7 +571,7 @@ export default {
                 <li>Amount of each sale: what the customer paid after discounts, excluding VAT, converted at the European Central Bank rate.</li>
                 <li>Fee deducted by Vintana: {{ detail.pct }}% + {{ formatCents(Math.round(detail.fixed * 100), 'EUR') }} per sale (Settings > Subscription platforms).</li>
               </template>
-              <li v-if="detail.projected > 0">Plus renewals not charged yet, estimated from active subscriptions: {{ formatCents(detail.projected) }} before fees.</li>
+              <li v-if="detail.renewals.length">Expected renewals: active subscriptions due by {{ shortDay(detail.line.to) }}. The fee and what you should receive are multiplied by the chance of renewal (Cashflow > Subscription churn). Total: {{ formatCents(renewalTotals(detail.renewals).gross) }} before fees.</li>
               <li class="text-gray-700">Expected: {{ formatCents(detail.line.gross) }} minus {{ formatCents(detail.line.fees) }} fees = <strong>{{ formatCents(detail.line.amount) }}</strong>.</li>
             </ul>
           </template>

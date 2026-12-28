@@ -176,7 +176,8 @@ const addInterval = (iso, iv, k) => (iv.months ? addMonthsKeepDay(iso, iv.months
 
 // Future charges of active subscriptions from `from` to `until` (inclusive). Each renewal is weighted by the
 // probability the customer is still subscribed: survival^1 at the next renewal, survival^2 at the one after...
-// A renewal date already past (the data is a few days old) counts on `from`. Subscriptions stop at `ends_on`.
+// A renewal date already past (the data is a few days old, or the charge is late) counts on `from`, and `overdue_since`
+// keeps the original date. Subscriptions stop at `ends_on`.
 // subs: [{ platform, ext_id, currency, amount (cents excl. VAT), interval_unit, interval_count, plan, next_charge_on,
 // ends_on }]; churn: { platform: { monthly, quarterly, yearly } } in %.
 export function projectCharges(subs, churn, from, until) {
@@ -189,15 +190,18 @@ export function projectCharges(subs, churn, from, until) {
       let date = addInterval(s.next_charge_on, iv, k);
       if (date > until) break;
       if (s.ends_on && date >= s.ends_on) break;
-      if (date < from) { if (k > 0) continue; date = from; }
-      out.push({ platform: s.platform, date, currency: s.currency, amount: s.amount, weight: survival ** (k + 1), projected: true });
+      let overdue = null;
+      if (date < from) { if (k > 0) continue; overdue = date; date = from; }
+      out.push({ platform: s.platform, id: s.ext_id, plan: s.plan || null, interval: iv, date, overdue_since: overdue,
+        currency: s.currency, amount: s.amount, weight: survival ** (k + 1), projected: true });
     }
   }
   return out;
 }
 
 // Groups charges into settlements: [{ platform, currency, nominal, date (arrival), month, gross (cents, in the
-// charge currency), count (weighted number of sales), actual (gross of charges already made), from, to, fee }].
+// charge currency), count (weighted number of sales), actual (gross of charges already made), from, to, fee,
+// renewals (the projected charges in it) }].
 // A charge with its own `fee` (Paddle, in its payout currency) adds it to the settlement's `fee`.
 export function groupSettlements(charges, settings) {
   const map = new Map();
@@ -210,14 +214,15 @@ export function groupSettlements(charges, settings) {
     if (!p) {
       const date = nextBusinessDay(nominal);
       const w = settlementWindow(cfg, nominal);
-      p = { platform: c.platform, currency: c.currency, nominal, date, month: monthOfDay(date), gross: 0, count: 0, actual: 0, from: w.from, to: w.to, fee: null };
+      p = { platform: c.platform, currency: c.currency, nominal, date, month: monthOfDay(date), gross: 0, count: 0, actual: 0, from: w.from, to: w.to, fee: null, renewals: [] };
       map.set(key, p);
     }
     const weight = c.weight ?? 1;
     p.gross += c.amount * weight;
     p.count += weight;
     if (c.fee != null) p.fee = (p.fee || 0) + c.fee * weight;
-    if (!c.projected) p.actual += c.amount;
+    if (c.projected) p.renewals.push(c);
+    else p.actual += c.amount;
   }
   return [...map.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) || a.platform.localeCompare(b.platform));
 }
